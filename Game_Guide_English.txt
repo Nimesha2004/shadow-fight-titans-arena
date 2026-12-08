@@ -1,0 +1,180 @@
+=====================================================================
+  SHADOW FIGHT: TITAN'S ARENA  -  GAME GUIDE (ENGLISH)
+=====================================================================
+
+1. ABOUT THE GAME
+---------------------------------------------------------------------
+A 2D shadow-style fighting game with a 3-act story mode, a survival
+mode, a training ground and 2-player (same computer or online) matches.
+You fight as a shadow warrior, level up, unlock weapons, armor, magic,
+kicks and punches, and defeat the bosses Lynx, Hermit and Titan.
+
+
+2. HOW THE GAME IS MADE (TECH / LANGUAGE)
+---------------------------------------------------------------------
+- Whole game is ONE file: index.html
+- Languages: HTML5 + CSS + JavaScript (no frameworks)
+- Graphics: HTML5 Canvas 2D (all fighters, weapons, effects are
+  drawn with code, no sprite sheets)
+- Sound: Web Audio API (generated sound effects, rain, wind, thunder)
+  plus optional MP3 music files
+- Online multiplayer: PeerJS library (WebRTC peer-to-peer), loaded
+  from the internet (unpkg.com)
+- Save system: browser localStorage (auto-save)
+
+Optional files placed in the SAME folder as index.html:
+- Backgrounds : bg1.jpg ... bg6.jpg, citadel1.jpg ... citadel4.jpg,
+                training_bg.jpg   (.png also works)
+- Music       : load_bgm.mp3, training_bgm.mp3, char_select_bgm.mp3,
+                map1_bgm1/2/3.mp3, map2_bgm1/2.mp3, bgm.mp3
+The game still works without them (it uses simple fallback visuals
+and no music).
+
+
+3. HOW TO RUN IT (ON ANY LAPTOP)
+---------------------------------------------------------------------
+1. Copy index.html (and the optional images / mp3 files) into one
+   folder on the other laptop.
+2. Double-click index.html (Chrome, Edge or Firefox).
+3. The game starts from the beginning on a new laptop, because saves
+   are stored per browser and are not inside the file.
+4. Internet is needed ONLY for online multiplayer.
+Tip: click once inside the game window so sound and music can start.
+
+
+4. STORY MODE (WORLD MAP)
+---------------------------------------------------------------------
+Three acts. Each act has 4 guards + 1 boss:
+- ACT I   Shadow Woods     -> boss LYNX   (Claw Master)
+- ACT II  Misty Temple     -> boss HERMIT (Twin Swords & Lightning)
+- ACT III Titan's Citadel  -> boss TITAN  (Giant Robot Overlord)
+
+Mission rules (step by step):
+- Missions unlock ONE BY ONE: Guard 1 -> Guard 2 -> Guard 3 ->
+  Guard 4 -> BOSS. You cannot skip.
+- Each guard needs enough "Guard EXP" (G-EXP) plus a required
+  Weapon, Helmet and Magic. If something is missing the node shows
+  LOCK / EXP and the FIGHT button says LOCKED.
+- To gain EXP, replay guards you already cleared (click the node).
+- Beating a guard gives Coins, Guard EXP, XP and may level you up.
+- Beating the boss finishes the act and unlocks the next act.
+- Progress is saved automatically.
+
+Other modes (MENU / GEAR button):
+- CITADEL SURVIVAL: 10 rounds of stronger guards; a second guard
+  joins when the first is at half health.
+- TRAINING GROUND: practice with an enemy that never dies.
+- PVP: friend match (see section 8).
+
+
+5. HOW TO FIGHT
+---------------------------------------------------------------------
+- The enemy waits until YOU attack first.
+- Hits fill the MAGIC bar. When it says MAGIC READY press the magic
+  key to cast your equipped magic.
+- STYLE METER (top-left): PASSIVE -> HARD -> BRUTAL -> AGGRESSIVE ->
+  CRAZY -> FANTASTIC. Use many different moves (punch, kick, weapon,
+  throw, magic) to raise it. Higher tier = more damage.
+- COMBO: chaining hits quickly adds extra damage.
+- BLOCK: shield greatly reduces damage taken (but you cannot attack
+  or move while blocking).
+- THROW / GRAPPLE: close up = grapple throw, far away = throws your
+  equipped throwing item (kunai, shuriken...).
+- POTION: heals 55 HP (you start with 3; buy more for 60 coins).
+- Weather (Moonlit, Rain, Wind, Lightning) and background change
+  automatically; spectators in the background cheer when fighting.
+
+
+6. KEYBOARD CONTROLS (DEFAULT)
+---------------------------------------------------------------------
+  A ................ Move left
+  D ................ Move right
+  W ................ Jump
+  S ................ Shield / Block (hold)
+  SPACE ............ Weapon attack (also starts fight from map)
+  J ................ Punch (fixed key)
+  K ................ Kick
+  F ................ Throw / Grapple
+  E ................ Magic power (when bar is full)
+  H ................ Use health potion
+
+You can change these: MENU -> CONTROLS -> click a row -> press the
+new key (ESC cancels). "RESET DEFAULT" restores everything.
+
+
+7. MOUSE CONTROLS
+---------------------------------------------------------------------
+Default mouse buttons (click inside the battle area, not the top
+buttons):
+  Left click ....... Weapon attack
+  Middle click ..... Kick
+  Right click ...... Magic power
+  Shield / Throw ... not assigned by default (you can assign them)
+
+Change them: MENU -> CONTROLS -> right column "MOUSE BUTTONS" ->
+click a row -> press the mouse button you want (left, middle, right
+or side buttons). "CLEAR MOUSE BINDS" removes all mouse bindings.
+
+On-screen mouse pad (toggle "Mouse Pad: ON/OFF" in the menu):
+  < LEFT  RIGHT >  ^ JUMP   (bottom-left)
+  SHIELD  PUNCH  KICK  HIT  MAGIC   (bottom-right)
+Click and hold these buttons with the mouse - useful for playing
+with only a mouse or on touch-pad.
+
+Quick buttons under the health bar: Potion, Throw item, Punch, Kick.
+Top buttons: MENU, MAP, Pause (II), SFX on/off, Weather, Background.
+
+
+8. PLAYING WITH A FRIEND (PVP)
+---------------------------------------------------------------------
+Match = first to win 2 laps.
+
+A) SAME COMPUTER (2 players on one keyboard)
+   MENU -> PVP -> "SAME LAP 2P"
+   Player 1:  A / D / W / S, Space (attack), J (punch), K (kick),
+              F (throw), E (magic), H (potion)
+   Player 2:  Arrow keys (Left / Right = move, Up = jump,
+              Down = block), Enter = attack, "/" = kick,
+              Right Shift = magic
+   Pick P2's weapon and fighter with the two buttons at the top.
+
+B) ONLINE (two different computers, internet needed)
+   1. Both players open the same index.html.
+   2. Player 1 (HOST): MENU -> PVP -> "HOST ONLINE ROOM".
+      A room code like SF1234 appears. Send it to your friend.
+   3. Player 2 (JOIN): MENU -> PVP -> type the code in the box ->
+      "JOIN ROOM".
+   4. When the status says Connected, the HOST clicks
+      "START ONLINE 2-LAP FIGHT".
+   5. Both use the normal keys (A/D/W/S, Space, J, K, F, E, H).
+   Host runs the match; the friend's inputs are sent to the host.
+   "DISCONNECT" ends the connection. If connecting fails, check
+   the internet / try a new room code.
+   You can also choose the fight music (Map 1, Map 2 or PVP song).
+
+
+9. UNLOCKS, SHOP & PROGRESSION
+---------------------------------------------------------------------
+- Level up with XP from wins. Levels unlock: 15 weapons, 10 magics,
+  6 helmets, 6 armors, 7 throwing items, kicks, punches, throws,
+  4 fighting styles and 6 fighters.
+- Some gear can also be bought with coins (WEAPONS, ARMOR, STYLES).
+- CHARACTERS tab: train +25 Max HP (100 coins), buy potion (60).
+- MAGIC tab: upgrade magic +15 damage (100 coins).
+- KICKS tab: choose kick, punch and throw moves (Act I / II / III).
+- Fighters have special abilities (e.g. Cyber Samurai +40 HP and
+  +25% damage, Shadow Lord heals on hit, Eclipse Titan +80 HP).
+- Weapon / helmet / armor effects: bleeding, poison, weakness,
+  life steal, time bomb, damage absorb, recovery, etc.
+
+
+10. SAVING / RESETTING
+---------------------------------------------------------------------
+- The game auto-saves in your browser.
+- Start screen -> "NEW GAME (RESET)" erases the save.
+- Clearing browser data also erases the save.
+- A different laptop / browser always starts a fresh game.
+
+=====================================================================
+  Have fun and defeat Lynx, Hermit and Titan!
+=====================================================================

@@ -1,0 +1,3487 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Shadow Fight: Titan's Arena — Duel Stance, Crowd & EXP Gate</title>
+<style>
+  * { box-sizing: border-box; user-select: none; }
+  body { margin: 0; background: #120c18; display: flex; justify-content: center; align-items: center; height: 100vh; overflow: hidden; font-family: 'Segoe UI', sans-serif; }
+  canvas { border: 3px solid #ffc800; border-radius: 10px; background: #120c18; cursor: pointer; }
+  #roomCodeInput {
+    position: fixed; display: none; z-index: 20;
+    padding: 7px 11px; font-size: 14px; font-weight: bold; letter-spacing: 2px;
+    text-transform: uppercase; background: #161820; color: #00dcff;
+    border: 2px solid #00dcff; border-radius: 7px; outline: none;
+  }
+</style>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+</head>
+<body>
+<canvas id="game" width="920" height="520"></canvas>
+<input id="roomCodeInput" type="text" maxlength="8" placeholder="ROOM CODE" />
+<script>
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d", { willReadFrequently: true, alpha: false });
+const roomInputEl = document.getElementById("roomCodeInput");
+const WIDTH = 920, HEIGHT = 520;
+const GROUND_Y = HEIGHT - 75;
+const WHITE = "#ffffff", BLACK = "#0c0c10", SIDEBAR_BG = "#161820", PANEL_BG = "#20242e";
+const CARD_BG = "#2e3342", HOVER_BG = "#444c60", RED = "#dc2828", BLOOD_RED = "#a5141e";
+const BLUE = "#1e90ff", CYAN = "#00dcff", PURPLE = "#a020f0", GOLD = "#ffc800", GREEN = "#28c850", ORANGE = "#ff6e14";
+
+const SAVE_STORAGE_KEY = "shadow_fight_titans_arena_save_v6";
+
+// Web Audio Engine: SFX + Multi-Track Music + Rain, Wind & Thunder
+let audioCtx = null, soundMuted = false, noiseBuffer = null, introGongPlayed = false;
+
+const bgmPlayer = new Audio();
+bgmPlayer.loop = false;
+bgmPlayer.volume = 0.45;
+
+let activeTrackKey = "";
+let map1TrackIdx = 0;
+let map2TrackIdx = 0;
+let pvpMusicPreset = "MAP1";
+
+const MUSIC_TRACKS = {
+  load: ["load_bgm.mp3", "bgm.mp3"],
+  training: ["training_bgm.mp3", "bgm.mp3"],
+  charSelect: ["char_select_bgm.mp3", "bgm.mp3"],
+  map1: ["map1_bgm1.mp3", "map1_bgm2.mp3", "map1_bgm3.mp3", "bgm.mp3"],
+  map2: ["map2_bgm1.mp3", "map2_bgm2.mp3", "bgm.mp3"],
+  pvp: ["map1_bgm1.mp3", "bgm.mp3"]
+};
+
+let currentCandidateList = [];
+let candidatePos = 0;
+
+function loadAndPlayCandidates(list, shouldLoop) {
+  currentCandidateList = list.slice();
+  candidatePos = 0;
+  bgmPlayer.loop = shouldLoop;
+  tryNextCandidate();
+}
+
+function tryNextCandidate() {
+  if (soundMuted || candidatePos >= currentCandidateList.length) return;
+  const src = currentCandidateList[candidatePos++];
+  bgmPlayer.src = src;
+  bgmPlayer.currentTime = 0;
+  bgmPlayer.play().catch(() => { tryNextCandidate(); });
+}
+
+bgmPlayer.addEventListener("error", () => { if (!soundMuted) tryNextCandidate(); });
+bgmPlayer.addEventListener("ended", () => {
+  if (soundMuted) return;
+  if (activeTrackKey === "map1") {
+    map1TrackIdx = (map1TrackIdx + 1) % 3;
+    bgmPlayer.src = MUSIC_TRACKS.map1[map1TrackIdx];
+    bgmPlayer.play().catch(() => {});
+  } else if (activeTrackKey === "map2") {
+    map2TrackIdx = (map2TrackIdx + 1) % 2;
+    bgmPlayer.src = MUSIC_TRACKS.map2[map2TrackIdx];
+    bgmPlayer.play().catch(() => {});
+  } else if (bgmPlayer.loop) {
+    bgmPlayer.currentTime = 0;
+    bgmPlayer.play().catch(() => {});
+  }
+});
+
+let comboCount = 0, comboTimer = 0, sparks = [];
+let activeMagicEffects = [];
+let dotTimers = { playerBleed: 0, playerPoison: 0, enemyBleed: 0, enemyPoison: 0, enemyWeak: 0 };
+let battleMode = "MISSION", screenState = "START", settingsTab = "MISSIONS", fightPaused = true;
+let currentEnemyOverpowered = false;
+
+// Player initiates active combat after fight starts
+let combatEngaged = false;
+let crowdExcitement = 0;
+
+// Style Variety Meter State (Passive -> Hard -> Brutal -> Aggressive -> Crazy -> Fantastic)
+let styleScore = 0;
+let moveVarietySet = new Set();
+let lastMoveSignature = "";
+
+const STYLE_TIERS = [
+  { name: "PASSIVE", minScore: 0, color: WHITE, mult: 1.0 },
+  { name: "HARD", minScore: 25, color: GOLD, mult: 1.06 },
+  { name: "BRUTAL", minScore: 55, color: "#ffae19", mult: 1.12 },
+  { name: "AGGRESSIVE", minScore: 90, color: "#ff4518", mult: 1.18 },
+  { name: "CRAZY", minScore: 130, color: "#7dff6b", mult: 1.25 },
+  { name: "FANTASTIC", minScore: 175, color: CYAN, mult: 1.32 }
+];
+
+function getCurrentStyleTier() {
+  let current = STYLE_TIERS[0];
+  for (const t of STYLE_TIERS) {
+    if (styleScore >= t.minScore) current = t;
+  }
+  return current;
+}
+
+function registerMoveVariety(moveId) {
+  const isNewMove = !moveVarietySet.has(moveId);
+  const isDifferentFromPrev = moveId !== lastMoveSignature;
+  moveVarietySet.add(moveId);
+  lastMoveSignature = moveId;
+
+  let gain = 4;
+  if (isNewMove) gain += 12;
+  else if (isDifferentFromPrev) gain += 6;
+  else gain = Math.max(1, gain - 2);
+
+  styleScore = Math.min(220, styleScore + gain);
+}
+
+// Multiplayer (PeerJS) State
+const netState = {
+  role: "NONE", peer: null, conn: null, roomCode: "", status: "Offline",
+  remoteInput: { left: false, right: false, jump: false, block: false }, syncTick: 0
+};
+
+function getDesiredTrackKey() {
+  if (screenState === "START" || screenState === "MAP") return "load";
+  if (screenState === "SETTINGS" && settingsTab === "CHARACTERS") return "charSelect";
+  if (screenState === "SETTINGS") {
+    if (settingsTab === "TRAINING") return "training";
+    if (settingsTab === "PVP") {
+      if (pvpMusicPreset === "MAP1") return "map1";
+      if (pvpMusicPreset === "MAP2") return "map2";
+      return "pvp";
+    }
+    if (settingsTab === "MISSIONS") return battleMode === "CITADEL" ? "map2" : "map1";
+    return "load";
+  }
+  if (battleMode === "TRAINING") return "training";
+  if (battleMode === "CITADEL") return "map2";
+  if (battleMode === "PVP") {
+    if (pvpMusicPreset === "MAP1") return "map1";
+    if (pvpMusicPreset === "MAP2") return "map2";
+    return "pvp";
+  }
+  return gameData.selectedActId >= 2 ? "map2" : "map1";
+}
+
+function syncMusic(forceRestart = false) {
+  if (soundMuted) { bgmPlayer.pause(); return; }
+  const desired = getDesiredTrackKey();
+  if (!forceRestart && desired === activeTrackKey && !bgmPlayer.paused) return;
+  activeTrackKey = desired;
+  if (desired === "map1") {
+    loadAndPlayCandidates([MUSIC_TRACKS.map1[map1TrackIdx % 3], "bgm.mp3"], false);
+  } else if (desired === "map2") {
+    loadAndPlayCandidates([MUSIC_TRACKS.map2[map2TrackIdx % 2], "bgm.mp3"], false);
+  } else {
+    loadAndPlayCandidates(MUSIC_TRACKS[desired] || ["bgm.mp3"], true);
+  }
+}
+
+function startShadowBgm() { if (!soundMuted) syncMusic(false); }
+function stopShadowBgm() { bgmPlayer.pause(); }
+
+function initAudio() {
+  if (!audioCtx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (AC) audioCtx = new AC();
+  }
+  if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+  if (audioCtx && !noiseBuffer) {
+    const len = audioCtx.sampleRate * 2;
+    noiseBuffer = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+    const data = noiseBuffer.getChannelData(0);
+    for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+  }
+  if (audioCtx && !soundMuted && !introGongPlayed) {
+    introGongPlayed = true;
+    sfx.loadGong();
+  }
+  syncMusic(false);
+}
+
+function playTone(freq, endFreq, dur, type = "sawtooth", vol = 0.12) {
+  if (soundMuted || !audioCtx) return;
+  const now = audioCtx.currentTime;
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, now);
+  if (endFreq) osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), now + dur);
+  gain.gain.setValueAtTime(vol, now);
+  gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+  osc.connect(gain); gain.connect(audioCtx.destination);
+  osc.start(now); osc.stop(now + dur);
+}
+
+function playNoiseBurst(filterFreq, qVal, dur, vol = 0.05, type = "bandpass") {
+  if (soundMuted || !audioCtx || !noiseBuffer) return;
+  const now = audioCtx.currentTime;
+  const src = audioCtx.createBufferSource();
+  src.buffer = noiseBuffer;
+  const filter = audioCtx.createBiquadFilter();
+  filter.type = type;
+  filter.frequency.setValueAtTime(filterFreq, now);
+  filter.Q.setValueAtTime(qVal, now);
+  const gain = audioCtx.createGain();
+  gain.gain.setValueAtTime(vol, now);
+  gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+  src.connect(filter); filter.connect(gain); gain.connect(audioCtx.destination);
+  src.start(now, Math.random() * 1.2, dur);
+}
+
+const sfx = {
+  loadGong: () => { playTone(110, 52, 0.85, "sine", 0.18); playTone(220, 146.8, 0.65, "triangle", 0.08); },
+  slash: () => playTone(540, 130, 0.09, "triangle", 0.11),
+  punch: () => { playTone(210, 75, 0.08, "triangle", 0.13); playNoiseBurst(1200, 1.8, 0.05, 0.06, "bandpass"); },
+  heavyPunch: () => { playTone(135, 42, 0.16, "sawtooth", 0.16); playNoiseBurst(520, 1.5, 0.1, 0.09, "lowpass"); },
+  throwGrapple: () => { playTone(260, 95, 0.18, "sawtooth", 0.15); playNoiseBurst(750, 2.0, 0.14, 0.08, "bandpass"); },
+  clawSlash: () => { playTone(880, 260, 0.08, "sawtooth", 0.12); playNoiseBurst(2400, 2.5, 0.07, 0.07, "highpass"); },
+  titanCleaver: () => { playTone(110, 36, 0.22, "sawtooth", 0.18); playNoiseBurst(300, 1.5, 0.16, 0.11, "lowpass"); },
+  slingshot: () => { playTone(320, 760, 0.08, "triangle", 0.12); playTone(760, 240, 0.07, "sine", 0.09); },
+  clubHit: () => { playTone(140, 42, 0.16, "square", 0.14); playNoiseBurst(420, 1.8, 0.1, 0.08, "lowpass"); },
+  kick: () => { playTone(220, 68, 0.12, "triangle", 0.14); playNoiseBurst(950, 2.2, 0.08, 0.06, "bandpass"); },
+  throwWep: () => playTone(920, 310, 0.11, "triangle", 0.11),
+  hit: (combo = 1) => playTone(160 + combo * 28, 45, 0.13, "sawtooth", 0.15),
+  block: () => playTone(780, 320, 0.08, "square", 0.08),
+  magic: () => playTone(260, 880, 0.25, "sine", 0.15),
+  pullMagnet: () => { playTone(180, 620, 0.35, "sawtooth", 0.15); playNoiseBurst(900, 3.2, 0.3, 0.08, "bandpass"); },
+  roots: () => { playTone(135, 65, 0.28, "sawtooth", 0.13); playNoiseBurst(650, 2.0, 0.22, 0.07, "bandpass"); },
+  sawblade: () => { playTone(980, 420, 0.22, "sawtooth", 0.13); playNoiseBurst(2200, 3.0, 0.2, 0.08, "highpass"); },
+  heal: () => { playTone(440, 660, 0.12, "sine", 0.12); setTimeout(() => playTone(660, 880, 0.16, "sine", 0.12), 110); },
+  win: () => { playTone(523, 523, 0.12, "triangle", 0.14); setTimeout(() => playTone(659, 659, 0.12, "triangle", 0.14), 120); setTimeout(() => playTone(784, 1046, 0.25, "triangle", 0.16), 240); },
+  rainDrop: () => playNoiseBurst(2600, 1.2, 0.05, 0.018, "highpass"),
+  windGust: () => playNoiseBurst(420, 3.5, 0.45, 0.035, "bandpass"),
+  thunder: () => { playNoiseBurst(130, 1.5, 0.75, 0.14, "lowpass"); playTone(85, 34, 0.45, "sawtooth", 0.09); }
+};
+
+// Load Arena Photos
+const bgPhotos = [null, null, null, null, null, null];
+for (let i = 0; i < 6; i++) {
+  const imgJpg = new Image(), imgPng = new Image();
+  imgJpg.onload = () => { if (imgJpg.naturalWidth > 0) bgPhotos[i] = imgJpg; };
+  imgJpg.onerror = () => {
+    imgPng.onload = () => { if (imgPng.naturalWidth > 0) bgPhotos[i] = imgPng; };
+    imgPng.src = `bg${i + 1}.png`;
+  };
+  imgJpg.src = `bg${i + 1}.jpg`;
+}
+
+const citadelPhotos = [null, null, null, null];
+for (let i = 0; i < 4; i++) {
+  const cJpg = new Image(), cPng = new Image();
+  cJpg.onload = () => { if (cJpg.naturalWidth > 0) citadelPhotos[i] = cJpg; };
+  cJpg.onerror = () => {
+    cPng.onload = () => { if (cPng.naturalWidth > 0) citadelPhotos[i] = cPng; };
+    cPng.src = `citadel${i + 1}.png`;
+  };
+  cJpg.src = `citadel${i + 1}.jpg`;
+}
+
+let trainingBgImg = null;
+const tImgJpg = new Image(), tImgPng = new Image();
+tImgJpg.onload = () => { if (tImgJpg.naturalWidth > 0) trainingBgImg = tImgJpg; };
+tImgJpg.onerror = () => {
+  tImgPng.onload = () => { if (tImgPng.naturalWidth > 0) trainingBgImg = tImgPng; };
+  tImgPng.src = "training_bg.png";
+};
+tImgJpg.src = "training_bg.jpg";
+
+let currentBgIdx = 0, bgSwitchTimer = 0;
+let currentCitadelBgIdx = 0, citadelBgTimer = 0;
+let citadelRound = 1, midEnemySpawned = false;
+
+// =========================================================================
+// 3-ACT WORLD MAP SYSTEM WITH GUARD EXPERIENCE & GEAR GATES
+// =========================================================================
+const STORY_ACTS = [
+  {
+    id: 1, actLabel: "ACT I", title: "SHADOW WOODS",
+    bossName: "LYNX", bossTitle: "Order of Assassins",
+    bossWeapon: "Lynx Claws", bossMagic: "Shadow Kunai",
+    nodes: [
+      { id: "a1_n1", label: "BAMBOO SHRINE", sub: "Guard 1", x: 96, y: 155, icon: "shrine", col: GREEN },
+      { id: "a1_n2", label: "WHISPERING GROVE", sub: "Guard 2", x: 256, y: 122, icon: "grove", col: CYAN },
+      { id: "a1_n3", label: "BLADE OUTPOST", sub: "Guard 3", x: 92, y: 345, icon: "blade", col: ORANGE },
+      { id: "a1_n4", label: "PHANTOM TRAIL", sub: "Guard 4", x: 278, y: 392, icon: "trail", col: PURPLE },
+      { id: "a1_boss", label: "LYNX BOSS", sub: "ACT I BOSS", x: 186, y: 248, icon: "boss", col: GOLD, isBossNode: true }
+    ],
+    guards: [
+      { name: "SHINOBI SCOUT", title: "Guard 1 (Bamboo Shrine)", scale: 0.84, hp: 55, dmg: 8, wep: "Knife", col: "#252936", band: ORANGE, tier: 1, reqExp: 0, reqWeapon: null, reqHelm: null, reqMagic: null, expGain: 50 },
+      { name: "DANDY", title: "Guard 2 (Whispering Grove)", scale: 0.90, hp: 78, dmg: 11, wep: "Slingshot", col: "#1c3329", band: GREEN, tier: 1, reqExp: 80, reqWeapon: "Knuckle", reqHelm: null, reqMagic: null, expGain: 70 },
+      { name: "NEEDLE", title: "Guard 3 (Blade Outpost)", scale: 0.96, hp: 102, dmg: 15, wep: "Machete", col: "#1c243b", band: CYAN, tier: 2, reqExp: 150, reqWeapon: "Ninja Sword", reqHelm: "Kendo Mask", reqMagic: null, expGain: 90 },
+      { name: "GHOST", title: "Guard 4 (Phantom Trail)", scale: 1.02, hp: 128, dmg: 19, wep: "Ninja Sword", col: "#2b192e", band: PURPLE, tier: 2, reqExp: 240, reqWeapon: "Lynx Claws", reqHelm: "Snake Mask", reqMagic: "Fireball", expGain: 110 }
+    ],
+    boss: {
+      name: "LYNX", title: "ACT I BOSS — Claw Master", scale: 1.08, hp: 165, dmg: 23,
+      wep: "Lynx Claws", col: "#1e2e1d", band: GREEN, aura: GREEN, tier: 3, isRobot: false,
+      reqExp: 350, reqWeapon: "Lynx Claws", reqHelm: "Snake Mask", reqMagic: "Fireball", expGain: 160
+    },
+    accent: GREEN, bgTint: "rgba(18, 42, 24, 0.34)",
+    desc: "Grind earlier guards for Guard EXP & unlock Weapon/Helm/Magic before fighting the next guard!"
+  },
+  {
+    id: 2, actLabel: "ACT II", title: "MISTY TEMPLE",
+    bossName: "HERMIT", bossTitle: "Master of Twin Blades & Thunder",
+    bossWeapon: "Twin Katanas", bossMagic: "Lightning Strike",
+    nodes: [
+      { id: "a2_n1", label: "MONK SANCTUARY", sub: "Guard 1", x: 355, y: 115, icon: "shrine", col: CYAN },
+      { id: "a2_n2", label: "STORM BRIDGE", sub: "Guard 2", x: 525, y: 128, icon: "storm", col: BLUE },
+      { id: "a2_n3", label: "SKY HALL", sub: "Guard 3", x: 350, y: 348, icon: "blade", col: CYAN },
+      { id: "a2_n4", label: "DRAGON GATE", sub: "Guard 4", x: 525, y: 372, icon: "trail", col: GOLD },
+      { id: "a2_boss", label: "HERMIT BOSS", sub: "ACT II BOSS", x: 438, y: 238, icon: "boss", col: CYAN, isBossNode: true }
+    ],
+    guards: [
+      { name: "TEMPLE INITIATE", title: "Guard 1 (Monk Sanctuary)", scale: 0.88, hp: 125, dmg: 18, wep: "Steel Club", col: "#1e2a38", band: CYAN, tier: 2, reqExp: 0, reqWeapon: null, reqHelm: null, reqMagic: null, expGain: 80 },
+      { name: "MANTIS", title: "Guard 2 (Storm Bridge)", scale: 0.95, hp: 152, dmg: 23, wep: "Tonfa", col: "#18303d", band: BLUE, tier: 2, reqExp: 90, reqWeapon: "Tonfa", reqHelm: null, reqMagic: null, expGain: 100 },
+      { name: "CRANE", title: "Guard 3 (Sky Hall)", scale: 1.02, hp: 180, dmg: 28, wep: "Golden Katana", col: "#252042", band: CYAN, tier: 3, reqExp: 190, reqWeapon: "Golden Katana", reqHelm: "Spiked Helmet", reqMagic: null, expGain: 120 },
+      { name: "DRAGON", title: "Guard 4 (Dragon Gate)", scale: 1.08, hp: 210, dmg: 33, wep: "Kusarigama", col: "#2e1a36", band: GOLD, tier: 3, reqExp: 310, reqWeapon: "Twin Katanas", reqHelm: "Spiked Helmet", reqMagic: "Root Bind", expGain: 140 }
+    ],
+    boss: {
+      name: "HERMIT", title: "ACT II BOSS — Twin Swords & Lightning", scale: 1.15, hp: 265, dmg: 38,
+      wep: "Twin Katanas", col: "#132240", band: CYAN, aura: CYAN, tier: 3, isRobot: false,
+      reqExp: 450, reqWeapon: "Twin Katanas", reqHelm: "Samurai Helmet", reqMagic: "Pillar of Flame", expGain: 200
+    },
+    accent: CYAN, bgTint: "rgba(14, 34, 58, 0.36)",
+    desc: "Build Guard EXP in earlier stages & unlock weapons, helmets and magic to challenge Hermit's guards!"
+  },
+  {
+    id: 3, actLabel: "ACT III", title: "TITAN'S CITADEL",
+    bossName: "TITAN", bossTitle: "Supreme Robot Conqueror",
+    bossWeapon: "Titan Giant Cleaver", bossMagic: "Magnetic Pull + Sawblade",
+    nodes: [
+      { id: "a3_n1", label: "FACTORY", sub: "Guard 1", x: 96, y: 155, icon: "factory", col: ORANGE },
+      { id: "a3_n2", label: "SPACESHIP", sub: "Guard 2", x: 545, y: 125, icon: "ship", col: CYAN },
+      { id: "a3_n3", label: "INCUBATOR", sub: "Guard 3", x: 108, y: 378, icon: "incubator", col: PURPLE },
+      { id: "a3_n4", label: "STONE GROVE", sub: "Guard 4", x: 465, y: 388, icon: "grove", col: GOLD },
+      { id: "a3_boss", label: "TITAN BOSS", sub: "FINAL BOSS", x: 315, y: 245, icon: "boss", col: RED, isBossNode: true }
+    ],
+    guards: [
+      { name: "CYBORG SENTRY", title: "Guard 1 (Factory)", scale: 0.95, hp: 215, dmg: 33, wep: "Battle Hammer", col: "#2b1622", band: ORANGE, tier: 3, reqExp: 0, reqWeapon: null, reqHelm: null, reqMagic: null, expGain: 110 },
+      { name: "ASSASSIN BOT", title: "Guard 2 (Spaceship)", scale: 1.04, hp: 255, dmg: 39, wep: "Naginata", col: "#331426", band: RED, tier: 3, reqExp: 120, reqWeapon: "Naginata", reqHelm: null, reqMagic: null, expGain: 130 },
+      { name: "MASTER", title: "Guard 3 (Incubator)", scale: 1.12, hp: 295, dmg: 45, wep: "Grim Scythe", col: "#271038", band: PURPLE, tier: 4, reqExp: 250, reqWeapon: "Grim Scythe", reqHelm: "Samurai Helmet", reqMagic: null, expGain: 150 },
+      { name: "SHROUD", title: "Guard 4 (Stone Grove)", scale: 1.18, hp: 340, dmg: 52, wep: "Shogun's Katana", col: "#1f122b", band: GOLD, tier: 4, reqExp: 400, reqWeapon: "Shogun's Katana", reqHelm: "Crown of Chaos", reqMagic: "Titan Magnet Pull", expGain: 180 }
+    ],
+    boss: {
+      name: "TITAN", title: "FINAL BOSS — Giant Robot Overlord", scale: 1.44, hp: 460, dmg: 62,
+      wep: "Titan Giant Cleaver", col: "#242733", band: GOLD, aura: RED, tier: 4, isRobot: true,
+      reqExp: 580, reqWeapon: "Titan Giant Cleaver", reqHelm: "Crown of Chaos", reqMagic: "Dragon Fury", expGain: 260
+    },
+    accent: RED, bgTint: "rgba(44, 12, 28, 0.40)",
+    desc: "Earn Guard EXP & unlock Titan-tier Weapon, Helmet and Magic before facing Titan's guards!"
+  }
+];
+
+const DEFAULT_KEYBINDS = {
+  left: "KeyA", right: "KeyD", jump: "KeyW", block: "KeyS",
+  attack: "Space", kick: "KeyK", throwWep: "KeyF", magic: "KeyE", potion: "KeyH"
+};
+
+const DEFAULT_MOUSEBINDS = {
+  attack: 0,
+  kick: 1,
+  magic: 2,
+  block: -1,
+  throwWep: -1
+};
+
+const KEYBIND_LABELS = [
+  ["left", "Move Left"], ["right", "Move Right"], ["jump", "Jump"],
+  ["block", "Shield / Block"], ["attack", "Punch / Attack"], ["kick", "Kick Shot"],
+  ["throwWep", "Throw / Grapple"], ["magic", "Magic Power"], ["potion", "Health Potion"]
+];
+
+const MOUSEBIND_LABELS = [
+  ["attack", "Punch / Attack"],
+  ["kick", "Kick Shot"],
+  ["magic", "Magic Power"],
+  ["block", "Shield / Block"],
+  ["throwWep", "Throw / Grapple"]
+];
+
+function formatKeyCode(code) {
+  if (!code) return "NONE";
+  if (code.startsWith("Key")) return code.slice(3);
+  if (code.startsWith("Digit")) return code.slice(5);
+  if (code === "ArrowLeft") return "LEFT";
+  if (code === "ArrowRight") return "RIGHT";
+  if (code === "ArrowUp") return "UP";
+  if (code === "ArrowDown") return "DOWN";
+  if (code === "ShiftLeft" || code === "ShiftRight") return "SHIFT";
+  if (code === "ControlLeft" || code === "ControlRight") return "CTRL";
+  return code.toUpperCase();
+}
+
+function formatMouseBtn(btn) {
+  if (btn === 0) return "LEFT CLICK";
+  if (btn === 1) return "MIDDLE CLICK";
+  if (btn === 2) return "RIGHT CLICK";
+  if (btn === 3) return "MOUSE SIDE 4";
+  if (btn === 4) return "MOUSE SIDE 5";
+  if (typeof btn === "number" && btn >= 0) return `MOUSE ${btn + 1}`;
+  return "NONE";
+}
+
+// =========================================================================
+// KICKS, PUNCHES & THROWS ORGANIZED BY ACT I, ACT II, ACT III + LEVEL UNLOCK
+// =========================================================================
+const KICKS = {
+  "Front Snap Kick": { act: 1, unlockLvl: 1, dmgMult: 1.08, reach: 74, push: 30, color: GOLD, style: "snap", desc: "[Act I] Fast forward-stepping snap kick" },
+  "High Kick": { act: 1, unlockLvl: 1, dmgMult: 1.15, reach: 78, push: 36, color: "#ffd94a", style: "high", desc: "[Act I] Standard high standing kick" },
+  "Low Kick": { act: 1, unlockLvl: 1, dmgMult: 1.05, reach: 72, push: 26, color: "#a3e635", style: "low", desc: "[Act I] Situational low leg strike" },
+  "Sucker Kick": { act: 1, unlockLvl: 2, dmgMult: 1.22, reach: 76, push: 38, color: ORANGE, style: "sucker", desc: "[Act I] Close-range surprise snap strike" },
+  "Double Sweep": { act: 1, unlockLvl: 2, dmgMult: 1.32, reach: 84, push: 44, color: GREEN, style: "sweep", desc: "[Act I] Two-hit low sweep unlocked at Level 2" },
+  "Back Kick": { act: 1, unlockLvl: 3, dmgMult: 1.36, reach: 82, push: 48, color: CYAN, style: "back", desc: "[Act I] Reverse spinning kick" },
+
+  "Roundhouse Kick": { act: 2, unlockLvl: 2, dmgMult: 1.30, reach: 84, push: 44, color: CYAN, style: "round", desc: "[Act II] Wide arcing mid-level kick" },
+  "Front Jump Kick": { act: 2, unlockLvl: 3, dmgMult: 1.38, reach: 90, push: 48, color: "#38bdf8", style: "jumpFront", desc: "[Act II] Forward aerial jump kick" },
+  "Double Jump Kick": { act: 2, unlockLvl: 4, dmgMult: 1.48, reach: 92, push: 52, color: BLUE, style: "jumpDouble", desc: "[Act II] Two-hit jumping kick unlocked at Level 4" },
+  "Spinning Jump Kick": { act: 2, unlockLvl: 5, dmgMult: 1.54, reach: 94, push: 56, color: PURPLE, style: "jumpSpin", desc: "[Act II] Aerial spinning kick" },
+  "Spinning Step Kick": { act: 2, unlockLvl: 6, dmgMult: 1.60, reach: 96, push: 58, color: "#22d3ee", style: "stepSpin", desc: "[Act II] Advancing spinning strike" },
+  "Spinning Crescent": { act: 2, unlockLvl: 6, dmgMult: 1.56, reach: 90, push: 52, color: GREEN, style: "crescent", desc: "[Act II] High crescent sweep" },
+
+  "High Knee-Up": { act: 3, unlockLvl: 5, dmgMult: 1.42, reach: 72, push: 36, color: GOLD, style: "knee", desc: "[Act III] Close-range rising knee strike" },
+  "Sweep": { act: 3, unlockLvl: 6, dmgMult: 1.52, reach: 88, push: 50, color: PURPLE, style: "sweep", desc: "[Act III] Low crouching leg sweep" },
+  "Dragon Heel Kick": { act: 3, unlockLvl: 8, dmgMult: 1.78, reach: 102, push: 66, color: ORANGE, style: "dragon", desc: "[Act III] Heavy fiery dragon heel strike" },
+  "Fall Kick": { act: 3, unlockLvl: 10, dmgMult: 1.88, reach: 106, push: 70, color: "#fb7185", style: "fall", desc: "[Act III] Grounded drop kick unlocked at Level 10" },
+  "Titan Dropkick": { act: 3, unlockLvl: 10, dmgMult: 2.02, reach: 114, push: 80, color: RED, style: "titan", desc: "[Act III] Crushing flying kick with heavy knockback" },
+  "Axe Kick": { act: 3, unlockLvl: 11, dmgMult: 2.10, reach: 104, push: 72, color: GOLD, style: "axe", desc: "[Act III] Downward overhead heel strike" },
+  "Kick-Flip": { act: 3, unlockLvl: 13, dmgMult: 2.25, reach: 112, push: 76, color: CYAN, style: "flip", desc: "[Act III] Somersault kick unlocked at Level 13" },
+  "Horse Kick": { act: 3, unlockLvl: 14, dmgMult: 2.15, reach: 100, push: 78, color: ORANGE, style: "horse", desc: "[Act III] Powerful backward mule kick" }
+};
+
+const PUNCHES = {
+  "Straight Punch": { act: 1, unlockLvl: 1, dmgMult: 0.95, reach: 66, push: 24, color: WHITE, style: "straight", desc: "[Act I] Basic fast straight jab" },
+  "Spinning Punch": { act: 1, unlockLvl: 1, dmgMult: 1.12, reach: 72, push: 34, color: GOLD, style: "spinPunch", desc: "[Act I] Reverse spinning backfist strike" },
+  "Sucker Punch": { act: 1, unlockLvl: 2, dmgMult: 1.18, reach: 68, push: 32, color: ORANGE, style: "suckerPunch", desc: "[Act I] Quick close-range sucker punch" },
+  "Uppercut": { act: 2, unlockLvl: 3, dmgMult: 1.28, reach: 70, push: 38, color: CYAN, style: "uppercut", desc: "[Act II] Rising close-range uppercut" },
+  "Double Punch": { act: 2, unlockLvl: 4, dmgMult: 1.36, reach: 74, push: 40, color: GREEN, style: "doublePunch", desc: "[Act II] Fast two-hit combo punch" },
+  "Short Upward Elbow": { act: 2, unlockLvl: 5, dmgMult: 1.32, reach: 64, push: 34, color: "#38bdf8", style: "upElbow", desc: "[Act II] Close-quarters rising elbow strike" },
+  "Strong Punch": { act: 3, unlockLvl: 6, dmgMult: 1.50, reach: 80, push: 52, color: RED, style: "strongPunch", desc: "[Act III] Heavy forward power punch" },
+  "Low Punch": { act: 3, unlockLvl: 6, dmgMult: 1.24, reach: 72, push: 34, color: PURPLE, style: "lowPunch", desc: "[Act III] Low crouching body/leg punch" },
+  "Elbow Strike": { act: 3, unlockLvl: 7, dmgMult: 1.55, reach: 68, push: 46, color: GOLD, style: "elbow", desc: "[Act III] Close-quarters elbow strike unlocked at Level 7" }
+};
+
+const THROWS = {
+  "Forward Throw": { act: 3, unlockLvl: 1, dmgMult: 1.35, reach: 64, push: 72, color: CYAN, desc: "[Act III] Standard front grapple throw" },
+  "Throw Through Back": { act: 3, unlockLvl: 8, dmgMult: 1.58, reach: 68, push: 84, color: ORANGE, desc: "[Act III] Over-the-shoulder grapple throw" },
+  "Suplex": { act: 3, unlockLvl: 17, dmgMult: 1.95, reach: 72, push: 96, color: RED, desc: "[Act III] Heavy back grapple unlocked at Level 17" }
+};
+
+const FIGHT_STYLES = {
+  "Balanced": { unlockLvl: 1, spdMult: 1.0, cdMult: 1.0, blockReduce: 0.2, desc: "Steady speed, cooldown & shield defense" },
+  "Aggressive": { unlockLvl: 3, spdMult: 1.16, cdMult: 0.78, blockReduce: 0.24, desc: "Fast combo recovery (+22% attack speed)" },
+  "Assassin": { unlockLvl: 6, spdMult: 1.32, cdMult: 0.85, blockReduce: 0.15, desc: "High mobility & rapid shadow strikes" },
+  "Defensive": { unlockLvl: 9, spdMult: 0.94, cdMult: 1.0, blockReduce: 0.08, desc: "Heavy shield absorbs 92% incoming damage" }
+};
+
+const THROWABLES = {
+  "Kunai": { unlockLvl: 1, damage: 18, speed: 15, cooldown: 35, cost: 0, color: CYAN, icon: "kunai", effect: "None", desc: "Sharp ninja kunai dagger" },
+  "Throwing Dagger": { unlockLvl: 2, damage: 22, speed: 16, cooldown: 34, cost: 80, color: WHITE, icon: "kunai", effect: "Accuracy", desc: "Accurate throwing knife" },
+  "Shuriken": { unlockLvl: 3, damage: 28, speed: 17, cooldown: 38, cost: 140, color: WHITE, icon: "shuriken", effect: "None", desc: "Spinning 4-point steel star" },
+  "Poison Kunai": { unlockLvl: 5, damage: 30, speed: 16, cooldown: 38, cost: 210, color: GREEN, icon: "kunai", effect: "Poisoning", desc: "Applies poison damage over time" },
+  "Chakram": { unlockLvl: 7, damage: 42, speed: 15, cooldown: 44, cost: 280, color: PURPLE, icon: "chakram", effect: "Blood Rage", desc: "Heavy throwing ring with extra power" },
+  "Rotary Saw": { unlockLvl: 9, damage: 50, speed: 14, cooldown: 46, cost: 360, color: ORANGE, icon: "chakram", effect: "Time Bomb", desc: "Spinning sawblade that blasts foes" },
+  "Land Mine": { unlockLvl: 11, damage: 62, speed: 13, cooldown: 48, cost: 450, color: RED, icon: "shuriken", effect: "Weakness", desc: "Explosive trap that weakens enemies" }
+};
+
+const HELMETS = {
+  "Light Helmet": { unlockLvl: 1, headDef: 0.12, cost: 0, color: "#9aa5b4", icon: "basic", effect: "None", desc: "Basic light head protection" },
+  "Kendo Mask": { unlockLvl: 2, headDef: 0.20, cost: 90, color: CYAN, icon: "kendo", effect: "None", desc: "Kendo head guard against head strikes" },
+  "Snake Mask": { unlockLvl: 4, headDef: 0.28, cost: 160, color: GREEN, icon: "snake", effect: "Overheating", desc: "Boosts next strike power after hit" },
+  "Spiked Helmet": { unlockLvl: 6, headDef: 0.36, cost: 240, color: PURPLE, icon: "spiked", effect: "Magic Recharge", desc: "Fast magic charge when struck" },
+  "Samurai Helmet": { unlockLvl: 8, headDef: 0.46, cost: 340, color: GOLD, icon: "samurai", effect: "Absorb Damage", desc: "Chance to absorb full hit damage" },
+  "Crown of Chaos": { unlockLvl: 10, headDef: 0.58, cost: 480, color: RED, icon: "crown", effect: "Recovery", desc: "Regenerates health after taking hits" }
+};
+
+const ARMORS = {
+  "Cloth": { unlockLvl: 1, bodyDef: 0.12, kickBonus: 0, cost: 0, color: "#8c7a6b", icon: "cloth", effect: "None", desc: "Starter cloth armor & kicks" },
+  "Old Leather Armor": { unlockLvl: 2, bodyDef: 0.22, kickBonus: 4, cost: 100, color: "#a06838", icon: "leather", effect: "None", desc: "Reinforced leather body protection" },
+  "Kendo Armor": { unlockLvl: 4, bodyDef: 0.32, kickBonus: 8, cost: 180, color: BLUE, icon: "kendo", effect: "Jazz", desc: "Boosts attack power for 5s on hit" },
+  "Shadow Armor": { unlockLvl: 6, bodyDef: 0.42, kickBonus: 13, cost: 270, color: PURPLE, icon: "shadow", effect: "Absorb Damage", desc: "Strong shadow body armor & kicks" },
+  "Dragon Blood": { unlockLvl: 8, bodyDef: 0.52, kickBonus: 18, cost: 380, color: ORANGE, icon: "dragon", effect: "Recovery", desc: "Fiery dragon armor with HP recovery" },
+  "Space Armor": { unlockLvl: 10, bodyDef: 0.64, kickBonus: 24, cost: 520, color: GOLD, icon: "space", effect: "Jazz", desc: "High-tier armor & heavy kick damage" }
+};
+
+const WEAPONS = {
+  "Knife": { unlockLvl: 1, damage: 15, range: 60, cost: 0, color: "#c5ccd8", type: "sword", effect: "None", desc: "Fast starter dagger" },
+  "Knuckle": { unlockLvl: 2, damage: 20, range: 64, cost: 80, color: GOLD, type: "claws", effect: "None", desc: "Close-range brass knuckles" },
+  "Slingshot": { unlockLvl: 2, damage: 22, range: 155, cost: 110, color: ORANGE, type: "slingshot", effect: "Accuracy", desc: "Ranged slingshot launching power stones" },
+  "Steel Club": { unlockLvl: 3, damage: 28, range: 90, cost: 140, color: "#8c5327", type: "club", effect: "Weakness", desc: "Heavy club that weakens enemy hits" },
+  "Ninja Sword": { unlockLvl: 4, damage: 34, range: 80, cost: 180, color: CYAN, type: "sword", effect: "Accuracy", desc: "Sharp ninja blade with high accuracy" },
+  "Machete": { unlockLvl: 5, damage: 38, range: 84, cost: 210, color: "#dce1f0", type: "twinswords", effect: "Bleeding", desc: "Twin machetes causing bleed damage" },
+  "Lynx Claws": { unlockLvl: 4, damage: 38, range: 76, cost: 220, color: GREEN, type: "claws", effect: "Time Bomb", desc: "Athata dana ul ayudaya! Lynx's razor claws" },
+  "Tonfa": { unlockLvl: 6, damage: 42, range: 78, cost: 250, color: BLUE, type: "club", effect: "Jazz", desc: "Fast tonfa batons with frenzy boost" },
+  "Golden Katana": { unlockLvl: 6, damage: 46, range: 86, cost: 290, color: GOLD, type: "sword", effect: "Bleeding", desc: "Golden katana with bleeding strike" },
+  "Twin Katanas": { unlockLvl: 6, damage: 50, range: 88, cost: 360, color: CYAN, type: "twinswords", effect: "Weakness", desc: "Hermit's dual swords! Rapid double slashes" },
+  "Kusarigama": { unlockLvl: 7, damage: 54, range: 108, cost: 410, color: PURPLE, type: "scythe", effect: "Life Thief", desc: "Chain scythe stealing life on hit" },
+  "Naginata": { unlockLvl: 8, damage: 58, range: 116, cost: 470, color: RED, type: "spear", effect: "Blood Rage", desc: "Long polearm with high reach" },
+  "Grim Scythe": { unlockLvl: 8, damage: 62, range: 112, cost: 520, color: ORANGE, type: "scythe", effect: "Life Thief", desc: "Heavy reaper scythe" },
+  "Shogun's Katana": { unlockLvl: 9, damage: 70, range: 96, cost: 640, color: "#ff4757", type: "sword", effect: "Overheating", desc: "Shogun's blade with overheating burst" },
+  "Titan Giant Cleaver": { unlockLvl: 10, damage: 84, range: 132, cost: 780, color: GOLD, type: "cleaver", effect: "Time Bomb", desc: "Titan's colossal heavy blade!" }
+};
+
+const CHARACTERS = {
+  "Shadow Novice": { unlockLvl: 1, speed: 5, color: "#14161f", band: WHITE, aura: null, ability: "Balanced Fighter (+10% Magic Charge)" },
+  "Shadow Ninja": { unlockLvl: 2, speed: 8, color: "#151d38", band: CYAN, aura: BLUE, ability: "Swift Dash & 25% Critical 2x DMG" },
+  "Cyber Samurai": { unlockLvl: 4, speed: 6, color: "#361119", band: RED, aura: RED, ability: "Iron Armor (+40 HP & +25% DMG)" },
+  "Shadow Lord": { unlockLvl: 6, speed: 8, color: "#260936", band: GOLD, aura: GOLD, ability: "Soul Drain (Heals +10 HP on hit)" },
+  "Ronin Phantom": { unlockLvl: 8, speed: 9, color: "#102a33", band: CYAN, aura: CYAN, ability: "Phantom Strike (+30% Shot & Crit)" },
+  "Eclipse Titan": { unlockLvl: 11, speed: 7, color: "#211030", band: GOLD, aura: PURPLE, ability: "Eclipse Overlord (+80 Max HP)" }
+};
+
+const MAGICS = {
+  "Lightning Strike": { unlockLvl: 1, damage: 46, speed: 18, color: CYAN, size: 16, icon: "bolt", style: "lightning", effect: "Shock", desc: "Hermit's power! Calls down sky lightning!" },
+  "Fireball": { unlockLvl: 2, damage: 48, speed: 16, color: ORANGE, size: 17, icon: "fire", style: "orb", effect: "Weakness", desc: "Blazing fireball that weakens enemies" },
+  "Sawblade Trap": { unlockLvl: 2, damage: 54, speed: 15, color: ORANGE, size: 20, icon: "saw", style: "sawblade", effect: "Bleeding", desc: "Polawa athulen dathirodayak avith damage karanawa!" },
+  "Energy Ball": { unlockLvl: 3, damage: 52, speed: 17, color: BLUE, size: 18, icon: "bolt", style: "orb", effect: "None", desc: "Concentrated shadow energy orb" },
+  "Root Bind": { unlockLvl: 4, damage: 50, speed: 12, color: GREEN, size: 18, icon: "roots", style: "roots", effect: "Poisoning", desc: "Roots erupt from ground to snare & poison foe!" },
+  "Pillar of Flame": { unlockLvl: 5, damage: 60, speed: 16, color: RED, size: 19, icon: "fire", style: "lightning", effect: "Blood Rage", desc: "Flame pillar erupting onto the target" },
+  "Titan Magnet Pull": { unlockLvl: 6, damage: 66, speed: 16, color: PURPLE, size: 20, icon: "magnet", style: "magnet", effect: "Time Bomb", desc: "Titan's power! Dura inna enemy adala aran sawblade gahanawa!" },
+  "Toxic Cloud": { unlockLvl: 7, damage: 70, speed: 14, color: "#2ecc71", size: 20, icon: "roots", style: "roots", effect: "Poisoning", desc: "Venomous cloud & roots sapping health" },
+  "Hell Fireball": { unlockLvl: 8, damage: 76, speed: 15, color: RED, size: 20, icon: "fire", style: "orb", effect: "Overheating", desc: "Blazing inferno projectile" },
+  "Dragon Fury": { unlockLvl: 10, damage: 95, speed: 17, color: GOLD, size: 22, icon: "dragon", style: "orb", effect: "Life Thief", desc: "Supreme golden dragon blast" }
+};
+
+const gameData = {
+  coins: 600, level: 1, xp: 0,
+  guardExp: { 1: 0, 2: 0, 3: 0 },
+  selectedActId: 1, unlockedActs: [1], actProgress: { 1: 0, 2: 0, 3: 0 }, actSelected: { 1: 0, 2: 0, 3: 0 },
+  maxHpBonus: 0, magicBonus: 0, potions: 3,
+  equippedStyle: "Balanced", unlockedStyles: ["Balanced"],
+  equippedKick: "Front Snap Kick", unlockedKicks: ["Front Snap Kick", "High Kick", "Low Kick"],
+  equippedPunch: "Straight Punch", unlockedPunches: ["Straight Punch", "Spinning Punch"],
+  equippedThrow: "Forward Throw", unlockedThrows: ["Forward Throw"],
+  equippedThrowable: "Kunai", ownedThrowables: ["Kunai"],
+  equippedHelmet: "Light Helmet", ownedHelmets: ["Light Helmet"],
+  equippedArmor: "Cloth", ownedArmors: ["Cloth"],
+  equippedWeapon: "Knife", ownedWeapons: ["Knife"],
+  equippedChar: "Shadow Novice", unlockedChars: ["Shadow Novice"],
+  equippedMagic: "Lightning Strike", unlockedMagics: ["Lightning Strike"],
+  p2Weapon: "Ninja Sword", p2Char: "Cyber Samurai", showMousePad: true,
+  keybinds: { ...DEFAULT_KEYBINDS },
+  mousebinds: { ...DEFAULT_MOUSEBINDS }
+};
+
+function saveGameProgress() {
+  try {
+    const payload = {
+      coins: gameData.coins, level: gameData.level, xp: gameData.xp,
+      guardExp: gameData.guardExp, selectedActId: gameData.selectedActId,
+      unlockedActs: gameData.unlockedActs, actProgress: gameData.actProgress, actSelected: gameData.actSelected,
+      maxHpBonus: gameData.maxHpBonus, magicBonus: gameData.magicBonus, potions: gameData.potions,
+      equippedStyle: gameData.equippedStyle, unlockedStyles: gameData.unlockedStyles,
+      equippedKick: gameData.equippedKick, unlockedKicks: gameData.unlockedKicks,
+      equippedPunch: gameData.equippedPunch, unlockedPunches: gameData.unlockedPunches,
+      equippedThrow: gameData.equippedThrow, unlockedThrows: gameData.unlockedThrows,
+      equippedThrowable: gameData.equippedThrowable, ownedThrowables: gameData.ownedThrowables,
+      equippedHelmet: gameData.equippedHelmet, ownedHelmets: gameData.ownedHelmets,
+      equippedArmor: gameData.equippedArmor, ownedArmors: gameData.ownedArmors,
+      equippedWeapon: gameData.equippedWeapon, ownedWeapons: gameData.ownedWeapons,
+      equippedChar: gameData.equippedChar, unlockedChars: gameData.unlockedChars,
+      equippedMagic: gameData.equippedMagic, unlockedMagics: gameData.unlockedMagics,
+      p2Weapon: gameData.p2Weapon, p2Char: gameData.p2Char, showMousePad: gameData.showMousePad,
+      keybinds: gameData.keybinds, mousebinds: gameData.mousebinds, citadelRound: citadelRound
+    };
+    localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(payload));
+  } catch (_) {}
+}
+
+function loadSavedProgress() {
+  try {
+    const raw = localStorage.getItem(SAVE_STORAGE_KEY);
+    if (!raw) return false;
+    const saved = JSON.parse(raw);
+    if (!saved || typeof saved !== "object") return false;
+    Object.keys(gameData).forEach(k => {
+      if (saved[k] !== undefined && k !== "keybinds" && k !== "mousebinds" && k !== "actProgress" && k !== "actSelected" && k !== "guardExp") {
+        gameData[k] = saved[k];
+      }
+    });
+    if (saved.actProgress && typeof saved.actProgress === "object") gameData.actProgress = { 1: 0, 2: 0, 3: 0, ...saved.actProgress };
+    if (saved.actSelected && typeof saved.actSelected === "object") gameData.actSelected = { 1: 0, 2: 0, 3: 0, ...saved.actSelected };
+    [1, 2, 3].forEach(id => {
+      const pr = Math.min(5, gameData.actProgress[id] || 0);
+      gameData.actProgress[id] = pr;
+      gameData.actSelected[id] = Math.max(0, Math.min(Math.min(4, pr), gameData.actSelected[id] || 0));
+    });
+    if (saved.guardExp && typeof saved.guardExp === "object") gameData.guardExp = { 1: 0, 2: 0, 3: 0, ...saved.guardExp };
+    if (saved.keybinds && typeof saved.keybinds === "object") gameData.keybinds = { ...DEFAULT_KEYBINDS, ...saved.keybinds };
+    if (saved.mousebinds && typeof saved.mousebinds === "object") gameData.mousebinds = { ...DEFAULT_MOUSEBINDS, ...saved.mousebinds };
+    if (typeof saved.citadelRound === "number" && saved.citadelRound >= 1 && saved.citadelRound <= 10) citadelRound = saved.citadelRound;
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+const hadSavedProgress = loadSavedProgress();
+
+let listeningAction = null, listeningDevice = null;
+let moveActFilter = 0;
+let previewKick = gameData.equippedKick, previewPunch = gameData.equippedPunch, previewThrow = gameData.equippedThrow;
+let previewHelmet = gameData.equippedHelmet, previewArmor = gameData.equippedArmor, previewFocus = "HELMET";
+let lastLevelUpSummary = hadSavedProgress
+  ? `Resumed: Act ${gameData.selectedActId} | Guard EXP: ${gameData.guardExp[gameData.selectedActId] || 0}`
+  : "";
+
+function applyEquipmentEffect(target, effectName, baseDmg) {
+  if (!effectName || effectName === "None" || !target) return;
+  if (effectName === "Bleeding") {
+    if (target.isPlayer) dotTimers.playerBleed = 180;
+    else dotTimers.enemyBleed = 180;
+  } else if (effectName === "Poisoning") {
+    if (target.isPlayer) dotTimers.playerPoison = 180;
+    else dotTimers.enemyPoison = 180;
+  } else if (effectName === "Weakness") {
+    if (!target.isPlayer) dotTimers.enemyWeak = 240;
+  } else if (effectName === "Life Thief") {
+    player.hp = Math.min(player.maxHp, player.hp + Math.max(4, Math.floor(baseDmg * 0.35)));
+  } else if (effectName === "Time Bomb") {
+    const bx = target.centerX, by = target.centerY;
+    setTimeout(() => {
+      if (screenState === "BATTLE" && target && target.hp > 0) {
+        const blastDmg = Math.max(12, Math.floor(baseDmg * 0.55));
+        target.hp -= blastDmg;
+        spawnSpark(bx, by, ORANGE);
+        sfx.clubHit();
+      }
+    }, 650);
+  }
+}
+
+function syncLevelUnlocks(autoEquipNew = false) {
+  const newlyUnlocked = [];
+  Object.entries(WEAPONS).forEach(([w, inf]) => {
+    if (gameData.level >= inf.unlockLvl && !gameData.ownedWeapons.includes(w)) {
+      gameData.ownedWeapons.push(w); if (autoEquipNew) gameData.equippedWeapon = w; newlyUnlocked.push(`Weapon: ${w}`);
+    }
+  });
+  Object.entries(MAGICS).forEach(([m, inf]) => {
+    if (gameData.level >= inf.unlockLvl && !gameData.unlockedMagics.includes(m)) {
+      gameData.unlockedMagics.push(m); if (autoEquipNew) gameData.equippedMagic = m; newlyUnlocked.push(`Magic: ${m}`);
+    }
+  });
+  Object.entries(THROWABLES).forEach(([t, inf]) => {
+    if (gameData.level >= inf.unlockLvl && !gameData.ownedThrowables.includes(t)) {
+      gameData.ownedThrowables.push(t); if (autoEquipNew) gameData.equippedThrowable = t; newlyUnlocked.push(`Throw Item: ${t}`);
+    }
+  });
+  Object.entries(HELMETS).forEach(([h, inf]) => {
+    if (gameData.level >= inf.unlockLvl && !gameData.ownedHelmets.includes(h)) {
+      gameData.ownedHelmets.push(h); if (autoEquipNew) gameData.equippedHelmet = h; newlyUnlocked.push(`Helm: ${h}`);
+    }
+  });
+  Object.entries(ARMORS).forEach(([a, inf]) => {
+    if (gameData.level >= inf.unlockLvl && !gameData.ownedArmors.includes(a)) {
+      gameData.ownedArmors.push(a); if (autoEquipNew) gameData.equippedArmor = a; newlyUnlocked.push(`Armor: ${a}`);
+    }
+  });
+  Object.entries(KICKS).forEach(([k, inf]) => {
+    if (gameData.level >= inf.unlockLvl && !gameData.unlockedKicks.includes(k)) {
+      gameData.unlockedKicks.push(k); if (autoEquipNew) gameData.equippedKick = k; newlyUnlocked.push(`Kick: ${k}`);
+    }
+  });
+  Object.entries(PUNCHES).forEach(([p, inf]) => {
+    if (gameData.level >= inf.unlockLvl && !gameData.unlockedPunches.includes(p)) {
+      gameData.unlockedPunches.push(p); if (autoEquipNew) gameData.equippedPunch = p; newlyUnlocked.push(`Punch: ${p}`);
+    }
+  });
+  Object.entries(THROWS).forEach(([th, inf]) => {
+    if (gameData.level >= inf.unlockLvl && !gameData.unlockedThrows.includes(th)) {
+      gameData.unlockedThrows.push(th); if (autoEquipNew) gameData.equippedThrow = th; newlyUnlocked.push(`Throw: ${th}`);
+    }
+  });
+  Object.entries(FIGHT_STYLES).forEach(([s, inf]) => {
+    if (gameData.level >= inf.unlockLvl && !gameData.unlockedStyles.includes(s)) {
+      gameData.unlockedStyles.push(s); if (autoEquipNew) gameData.equippedStyle = s; newlyUnlocked.push(`Style: ${s}`);
+    }
+  });
+  Object.entries(CHARACTERS).forEach(([c, inf]) => {
+    if (gameData.level >= inf.unlockLvl && !gameData.unlockedChars.includes(c)) {
+      gameData.unlockedChars.push(c); newlyUnlocked.push(`Fighter: ${c}`);
+    }
+  });
+  return newlyUnlocked;
+}
+
+function getCurrentAct() {
+  return STORY_ACTS.find(a => a.id === gameData.selectedActId) || STORY_ACTS[0];
+}
+
+function getCurrentStageEnemySpec(actId = gameData.selectedActId, customStep = null) {
+  const act = STORY_ACTS.find(a => a.id === actId) || STORY_ACTS[0];
+  const step = typeof customStep === "number" ? Math.max(0, Math.min(4, customStep)) : Math.min(4, Math.min(gameData.actSelected[act.id] || 0, gameData.actProgress[act.id] || 0));
+  const nodeInfo = act.nodes && act.nodes[step] ? act.nodes[step] : null;
+  if (step < act.guards.length) {
+    return { ...act.guards[step], isBoss: false, stepIndex: step, act, nodeLabel: nodeInfo ? nodeInfo.label : act.guards[step].title };
+  }
+  return { ...act.boss, isBoss: true, stepIndex: 4, act, nodeLabel: act.bossName };
+}
+
+function getStageGateStatus(spec) {
+  const actId = spec.act ? spec.act.id : gameData.selectedActId;
+  const curExp = gameData.guardExp[actId] || 0;
+  const reqExp = spec.reqExp || 0;
+  const expMet = curExp >= reqExp;
+  const wepMet = !spec.reqWeapon || gameData.ownedWeapons.includes(spec.reqWeapon);
+  const helmMet = !spec.reqHelm || gameData.ownedHelmets.includes(spec.reqHelm);
+  const magicMet = !spec.reqMagic || gameData.unlockedMagics.includes(spec.reqMagic);
+  const ready = expMet && wepMet && helmMet && magicMet;
+
+  const missing = [];
+  if (!expMet) missing.push(`${curExp}/${reqExp} EXP`);
+  if (!wepMet) missing.push(`Wep:${spec.reqWeapon}`);
+  if (!helmMet) missing.push(`Helm:${spec.reqHelm}`);
+  if (!magicMet) missing.push(`Mag:${spec.reqMagic}`);
+
+  return { ready, expMet, wepMet, helmMet, magicMet, curExp, reqExp, missing };
+}
+
+// A node is playable only if previous missions are cleared (sequential) AND its EXP/gear gate is met.
+function getNodeLockInfo(act, idx) {
+  const prog = Math.min(4, gameData.actProgress[act.id] || 0);
+  const spec = getCurrentStageEnemySpec(act.id, idx);
+  const gate = getStageGateStatus(spec);
+  const seqLocked = idx > prog;
+  const locked = seqLocked || !gate.ready;
+  let reason = "";
+  if (seqLocked) reason = idx === 4 ? "Clear Guard 1-4 first to unlock Lynx!" : `Clear Guard ${idx} first!`;
+  else if (!gate.ready) reason = `LOCKED: need ${gate.missing.join(", ")}`;
+  return { locked, seqLocked, gate, spec, reason };
+}
+
+function fillRoundRect(x, y, w, h, r, fill, stroke = null, lw = 2) {
+  r = Math.min(r, w / 2, h / 2);
+  ctx.beginPath(); ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+  if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+  if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw; ctx.stroke(); }
+}
+
+function drawText(t, x, y, sz, col, align = "left") {
+  ctx.font = `bold ${sz}px 'Segoe UI', Arial, sans-serif`;
+  ctx.fillStyle = col; ctx.textAlign = align; ctx.textBaseline = "middle";
+  ctx.fillText(t, x, y);
+}
+const pointInRect = (px, py, r) => px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h;
+const rectsCollide = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+
+function drawKickIcon(col, cx, cy, r) {
+  ctx.save(); ctx.translate(cx, cy);
+  ctx.strokeStyle = col; ctx.lineWidth = 3; ctx.lineCap = "round";
+  ctx.beginPath(); ctx.moveTo(-r * 0.7, r * 0.65); ctx.lineTo(-r * 0.05, -r * 0.1); ctx.lineTo(r * 0.8, -r * 0.65); ctx.stroke();
+  ctx.fillStyle = WHITE; ctx.beginPath(); ctx.arc(r * 0.8, -r * 0.65, 3.2, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+}
+
+function drawPunchIcon(col, cx, cy, r) {
+  ctx.save(); ctx.translate(cx, cy);
+  fillRoundRect(-r * 0.65, -r * 0.55, r * 1.3, r * 1.1, 4, col, "#090a0f", 1.8);
+  ctx.strokeStyle = "#090a0f"; ctx.lineWidth = 1.4;
+  ctx.beginPath(); ctx.moveTo(r * 0.1, -r * 0.45); ctx.lineTo(r * 0.1, r * 0.45); ctx.stroke();
+  ctx.restore();
+}
+
+function drawKeybindIcon(col, cx, cy, r) {
+  ctx.save(); ctx.translate(cx, cy);
+  ctx.strokeStyle = col; ctx.lineWidth = 2.2;
+  ctx.strokeRect(-r * 0.85, -r * 0.55, r * 1.7, r * 1.1);
+  ctx.fillStyle = col;
+  ctx.fillRect(-r * 0.5, -r * 0.2, 4, 4); ctx.fillRect(r * 0.15, -r * 0.2, 4, 4); ctx.fillRect(-r * 0.25, r * 0.15, r * 0.5, 3.5);
+  ctx.restore();
+}
+
+function drawMouseIcon(col, cx, cy, r) {
+  ctx.save(); ctx.translate(cx, cy);
+  ctx.strokeStyle = col; ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.roundRect(-r * 0.65, -r * 0.9, r * 1.3, r * 1.8, r * 0.6);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(0, -r * 0.9); ctx.lineTo(0, -r * 0.15);
+  ctx.moveTo(-r * 0.65, -r * 0.15); ctx.lineTo(r * 0.65, -r * 0.15);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawHelmetIcon(ic, col, cx, cy, r) {
+  ctx.save(); ctx.translate(cx, cy);
+  if (ic === "crown") {
+    ctx.fillStyle = "#25142b"; ctx.strokeStyle = GOLD; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(0, 2, r * 0.72, Math.PI, 0); ctx.lineTo(r * 0.72, r * 0.45); ctx.lineTo(-r * 0.72, r * 0.45); ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = GOLD; ctx.strokeStyle = "#090a0f"; ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.85, -r * 0.1); ctx.lineTo(-r * 0.6, -r * 0.95); ctx.lineTo(-r * 0.15, -r * 0.45);
+    ctx.lineTo(0, -r * 1.1); ctx.lineTo(r * 0.15, -r * 0.45); ctx.lineTo(r * 0.6, -r * 0.95); ctx.lineTo(r * 0.85, -r * 0.1);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = col; ctx.beginPath(); ctx.arc(0, -r * 0.2, r * 0.18, 0, Math.PI * 2); ctx.fill();
+  } else if (ic === "samurai") {
+    ctx.fillStyle = "#1a1d26"; ctx.strokeStyle = col; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(0, 1, r * 0.78, Math.PI, 0); ctx.lineTo(r * 0.95, r * 0.5); ctx.lineTo(-r * 0.95, r * 0.5); ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.strokeStyle = col; ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(0, -r * 0.35); ctx.quadraticCurveTo(-r * 0.85, -r * 1.05, -r * 0.55, -r * 0.25);
+    ctx.moveTo(0, -r * 0.35); ctx.quadraticCurveTo(r * 0.85, -r * 1.05, r * 0.55, -r * 0.25);
+    ctx.stroke();
+    ctx.fillStyle = GOLD; ctx.beginPath(); ctx.arc(0, -r * 0.35, r * 0.18, 0, Math.PI * 2); ctx.fill();
+  } else if (ic === "spiked") {
+    ctx.fillStyle = "#221a33"; ctx.strokeStyle = col; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(0, 1, r * 0.76, Math.PI, 0); ctx.lineTo(r * 0.76, r * 0.5); ctx.lineTo(-r * 0.76, r * 0.5); ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = col;
+    [[-r * 0.55, -r * 0.55, -r * 0.95, -r * 1.0], [0, -r * 0.76, 0, -r * 1.18], [r * 0.55, -r * 0.55, r * 0.95, -r * 1.0]].forEach(([x1, y1, tx, ty]) => {
+      ctx.beginPath(); ctx.moveTo(x1 - 3, y1 + 2); ctx.lineTo(tx, ty); ctx.lineTo(x1 + 3, y1 + 2); ctx.closePath(); ctx.fill();
+    });
+  } else if (ic === "snake") {
+    ctx.fillStyle = "#14291e"; ctx.strokeStyle = col; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(0, 1, r * 0.76, Math.PI, 0); ctx.lineTo(r * 0.76, r * 0.5); ctx.lineTo(-r * 0.76, r * 0.5); ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = GOLD;
+    ctx.beginPath(); ctx.arc(-r * 0.3, -r * 0.1, r * 0.13, 0, Math.PI * 2); ctx.arc(r * 0.3, -r * 0.1, r * 0.13, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = RED; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(0, r * 0.45); ctx.lineTo(0, r * 0.95); ctx.lineTo(-r * 0.2, r * 1.15); ctx.moveTo(0, r * 0.95); ctx.lineTo(r * 0.2, r * 1.15); ctx.stroke();
+  } else if (ic === "kendo") {
+    ctx.fillStyle = "#192638"; ctx.strokeStyle = col; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(0, -1, r * 0.72, Math.PI, 0); ctx.lineTo(r * 0.72, r * 0.15); ctx.lineTo(-r * 0.72, r * 0.15); ctx.closePath(); ctx.fill(); ctx.stroke();
+    fillRoundRect(-r * 0.58, r * 0.15, r * 1.16, r * 0.65, 3, "#2b3242", col, 1.6);
+    ctx.strokeStyle = WHITE; ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.5, r * 0.38); ctx.lineTo(r * 0.5, r * 0.38);
+    ctx.moveTo(-r * 0.5, r * 0.6); ctx.lineTo(r * 0.5, r * 0.6);
+    ctx.moveTo(0, r * 0.15); ctx.lineTo(0, r * 0.8);
+    ctx.stroke();
+  } else {
+    ctx.fillStyle = "#2c3240"; ctx.strokeStyle = col; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(0, 1, r * 0.76, Math.PI, 0); ctx.lineTo(r * 0.82, r * 0.52); ctx.lineTo(-r * 0.82, r * 0.52); ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.strokeStyle = WHITE; ctx.lineWidth = 1.8;
+    ctx.beginPath(); ctx.moveTo(-r * 0.78, r * 0.12); ctx.lineTo(r * 0.78, r * 0.12); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawArmorIcon(ic, col, cx, cy, r) {
+  ctx.save(); ctx.translate(cx, cy);
+  ctx.fillStyle = col; ctx.strokeStyle = "#090a0f"; ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.moveTo(-r * 0.55, -r * 0.78); ctx.lineTo(-r * 0.98, -r * 0.35); ctx.lineTo(-r * 0.74, -r * 0.05);
+  ctx.lineTo(-r * 0.56, -r * 0.22); ctx.lineTo(-r * 0.56, r * 0.82); ctx.lineTo(r * 0.56, r * 0.82);
+  ctx.lineTo(r * 0.56, -r * 0.22); ctx.lineTo(r * 0.74, -r * 0.05); ctx.lineTo(r * 0.98, -r * 0.35); ctx.lineTo(r * 0.55, -r * 0.78);
+  ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.strokeStyle = WHITE; ctx.lineWidth = 1.4; ctx.stroke();
+
+  if (ic === "kendo") {
+    ctx.strokeStyle = CYAN; ctx.lineWidth = 2;
+    [-r * 0.25, r * 0.08, r * 0.42].forEach(yy => { ctx.beginPath(); ctx.moveTo(-r * 0.5, yy); ctx.lineTo(r * 0.5, yy); ctx.stroke(); });
+  } else if (ic === "shadow") {
+    ctx.strokeStyle = CYAN; ctx.lineWidth = 2.2;
+    ctx.beginPath(); ctx.moveTo(0, -r * 0.65); ctx.lineTo(0, r * 0.72); ctx.stroke();
+  } else if (ic === "dragon") {
+    ctx.fillStyle = GOLD;
+    ctx.beginPath(); ctx.moveTo(0, -r * 0.45); ctx.lineTo(r * 0.3, r * 0.1); ctx.lineTo(0, r * 0.55); ctx.lineTo(-r * 0.3, r * 0.1); ctx.closePath(); ctx.fill();
+  } else if (ic === "space") {
+    ctx.fillStyle = CYAN; ctx.beginPath(); ctx.arc(0, -r * 0.05, r * 0.26, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = WHITE; ctx.beginPath(); ctx.arc(0, -r * 0.05, r * 0.11, 0, Math.PI * 2); ctx.fill();
+  } else if (ic === "leather") {
+    ctx.strokeStyle = GOLD; ctx.lineWidth = 2.2;
+    ctx.beginPath(); ctx.moveTo(-r * 0.54, r * 0.35); ctx.lineTo(r * 0.54, r * 0.35); ctx.stroke();
+    fillRoundRect(-r * 0.16, r * 0.22, r * 0.32, r * 0.26, 2, GOLD, "#090a0f", 1.2);
+  }
+  ctx.restore();
+}
+
+function drawMagicIcon(ic, col, cx, cy, r) {
+  if (ic === "magnet") {
+    ctx.save(); ctx.translate(cx, cy);
+    ctx.strokeStyle = PURPLE; ctx.lineWidth = 3.2;
+    ctx.beginPath(); ctx.arc(0, 0, r * 0.78, 0.3, Math.PI * 1.7); ctx.stroke();
+    ctx.fillStyle = ORANGE; ctx.beginPath(); ctx.arc(0, 0, r * 0.35, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  } else if (ic === "roots") {
+    ctx.save(); ctx.strokeStyle = col; ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy + r); ctx.quadraticCurveTo(cx - r * 0.7, cy, cx - r * 0.4, cy - r * 0.8);
+    ctx.moveTo(cx, cy + r); ctx.quadraticCurveTo(cx + r * 0.7, cy - 2, cx + r * 0.5, cy - r * 0.7);
+    ctx.stroke();
+    ctx.fillStyle = GOLD; ctx.beginPath(); ctx.arc(cx, cy + 2, 3.5, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  } else if (ic === "saw") {
+    ctx.save(); ctx.translate(cx, cy); ctx.strokeStyle = col; ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.arc(0, 0, r * 0.65, 0, Math.PI * 2); ctx.stroke();
+    for (let i = 0; i < 6; i++) {
+      const a = (Math.PI * 2 * i) / 6;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * r * 0.6, Math.sin(a) * r * 0.6);
+      ctx.lineTo(Math.cos(a + 0.25) * r, Math.sin(a + 0.25) * r);
+      ctx.lineTo(Math.cos(a + 0.5) * r * 0.6, Math.sin(a + 0.5) * r * 0.6);
+      ctx.stroke();
+    }
+    ctx.restore();
+  } else if (ic === "fire") {
+    ctx.fillStyle = RED; ctx.beginPath(); ctx.arc(cx, cy + 2, r, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = ORANGE; ctx.beginPath(); ctx.moveTo(cx, cy - r - 4); ctx.lineTo(cx + r, cy + 2); ctx.lineTo(cx - r, cy + 2); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = GOLD; ctx.beginPath(); ctx.arc(cx, cy + 2, r * 0.5, 0, Math.PI * 2); ctx.fill();
+  } else if (ic === "bolt") {
+    ctx.fillStyle = "#2d144b"; ctx.beginPath(); ctx.arc(cx, cy, r + 2, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = CYAN; ctx.strokeStyle = WHITE; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(cx + 3, cy - r); ctx.lineTo(cx - 5, cy + 1); ctx.lineTo(cx + 1, cy + 1); ctx.lineTo(cx - 3, cy + r); ctx.lineTo(cx + 6, cy - 1); ctx.lineTo(cx, cy - 1); ctx.closePath(); ctx.fill(); ctx.stroke();
+  } else {
+    ctx.strokeStyle = col; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillStyle = ORANGE; ctx.beginPath(); ctx.arc(cx, cy, r * 0.7, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+function drawThrowableIcon(ic, col, cx, cy, r) {
+  ctx.save(); ctx.translate(cx, cy);
+  if (ic === "kunai") {
+    ctx.strokeStyle = col; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(-r, r); ctx.lineTo(r * 0.5, -r * 0.5); ctx.stroke();
+    ctx.fillStyle = WHITE; ctx.beginPath(); ctx.moveTo(r, -r); ctx.lineTo(r * 0.2, -r * 0.7); ctx.lineTo(r * 0.7, -r * 0.2); ctx.closePath(); ctx.fill();
+  } else if (ic === "shuriken") {
+    ctx.fillStyle = col;
+    for (let i = 0; i < 4; i++) {
+      ctx.rotate(Math.PI / 2);
+      ctx.beginPath(); ctx.moveTo(0, -r); ctx.lineTo(r * 0.35, -r * 0.35); ctx.lineTo(0, 0); ctx.closePath(); ctx.fill();
+    }
+  } else {
+    ctx.strokeStyle = col; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.arc(0, 0, r * 0.85, 0, Math.PI * 2); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawWeaponGraphic(wt, col, x1, y1, x2, y2, th = 5) {
+  ctx.save();
+  if (wt === "claws") {
+    const dx = x2 - x1, dy = y2 - y1;
+    const len = Math.hypot(dx, dy) || 1;
+    const ux = dx / len, uy = dy / len, px = -uy, py = ux;
+    ctx.fillStyle = "#222"; ctx.beginPath(); ctx.arc(x1, y1, th + 3, 0, Math.PI * 2); ctx.fill();
+    [-6, 0, 6].forEach(off => {
+      const bx = x1 + px * off, by = y1 + py * off;
+      const tx = bx + ux * Math.max(38, len * 0.85), ty = by + uy * Math.max(38, len * 0.85);
+      ctx.strokeStyle = col; ctx.lineWidth = 2.6;
+      ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(tx, ty); ctx.stroke();
+      ctx.strokeStyle = WHITE; ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.moveTo(bx + ux * 10, by + uy * 10); ctx.lineTo(tx, ty); ctx.stroke();
+    });
+    ctx.restore(); return;
+  }
+  if (wt === "twinswords") {
+    const dx = x2 - x1, dy = y2 - y1;
+    const len = Math.hypot(dx, dy) || 1;
+    const px = -(dy / len) * 6, py = (dx / len) * 6;
+    [1, -1].forEach(side => {
+      const sx1 = x1 + px * side, sy1 = y1 + py * side;
+      const sx2 = x2 + px * side * 1.4, sy2 = y2 + py * side * 1.4;
+      ctx.strokeStyle = "#090a0f"; ctx.lineWidth = th + 2;
+      ctx.beginPath(); ctx.moveTo(sx1, sy1); ctx.lineTo(sx2, sy2); ctx.stroke();
+      ctx.strokeStyle = col; ctx.lineWidth = th - 0.5;
+      ctx.beginPath(); ctx.moveTo(sx1, sy1); ctx.lineTo(sx2, sy2); ctx.stroke();
+      ctx.fillStyle = GOLD; ctx.beginPath(); ctx.arc(sx1 + (sx2 - sx1) * 0.2, sy1 + (sy2 - sy1) * 0.2, th, 0, Math.PI * 2); ctx.fill();
+    });
+    ctx.restore(); return;
+  }
+  if (wt === "cleaver") {
+    const dx = x2 - x1, dy = y2 - y1;
+    const len = Math.hypot(dx, dy) || 1;
+    const ux = dx / len, uy = dy / len, px = -uy, py = ux;
+    const bladeStartX = x1 + ux * len * 0.22, bladeStartY = y1 + uy * len * 0.22;
+    ctx.strokeStyle = GOLD; ctx.lineWidth = th + 2;
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(bladeStartX, bladeStartY); ctx.stroke();
+    ctx.fillStyle = "#5c667a"; ctx.strokeStyle = WHITE; ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(bladeStartX - px * 6, bladeStartY - py * 6);
+    ctx.lineTo(x2 - px * 8, y2 - py * 8);
+    ctx.lineTo(x2 + ux * 14 + px * 14, y2 + uy * 14 + py * 14);
+    ctx.lineTo(bladeStartX + px * 13, bladeStartY + py * 13);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.strokeStyle = RED; ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.moveTo(bladeStartX + ux * 8, bladeStartY + uy * 8); ctx.lineTo(x2, y2); ctx.stroke();
+    ctx.restore(); return;
+  }
+  if (wt === "slingshot") {
+    const dx = x2 - x1, dy = y2 - y1;
+    const len = Math.hypot(dx, dy) || 1;
+    const ux = dx / len, uy = dy / len, px = -uy, py = ux;
+    const forkBaseX = x1 + ux * len * 0.55, forkBaseY = y1 + uy * len * 0.55;
+    const tip1X = forkBaseX + ux * len * 0.45 + px * 11, tip1Y = forkBaseY + uy * len * 0.45 + py * 11;
+    const tip2X = forkBaseX + ux * len * 0.45 - px * 11, tip2Y = forkBaseY + uy * len * 0.45 - py * 11;
+    ctx.strokeStyle = "#090a0f"; ctx.lineWidth = Math.max(5, th + 3); ctx.lineCap = "round";
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(forkBaseX, forkBaseY); ctx.lineTo(tip1X, tip1Y); ctx.moveTo(forkBaseX, forkBaseY); ctx.lineTo(tip2X, tip2Y); ctx.stroke();
+    ctx.strokeStyle = col; ctx.lineWidth = Math.max(3, th);
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(forkBaseX, forkBaseY); ctx.lineTo(tip1X, tip1Y); ctx.moveTo(forkBaseX, forkBaseY); ctx.lineTo(tip2X, tip2Y); ctx.stroke();
+    const midX = (tip1X + tip2X) / 2 + ux * 6, midY = (tip1Y + tip2Y) / 2 + uy * 6;
+    ctx.strokeStyle = GOLD; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(tip1X, tip1Y); ctx.lineTo(midX, midY); ctx.lineTo(tip2X, tip2Y); ctx.stroke();
+    ctx.fillStyle = WHITE; ctx.beginPath(); ctx.arc(midX, midY, 4.5, 0, Math.PI * 2); ctx.fill();
+    ctx.restore(); return;
+  }
+  if (wt === "club") {
+    const dx = x2 - x1, dy = y2 - y1;
+    const len = Math.hypot(dx, dy) || 1;
+    const ux = dx / len, uy = dy / len;
+    const headStartX = x1 + ux * len * 0.58, headStartY = y1 + uy * len * 0.58;
+    ctx.strokeStyle = "#090a0f"; ctx.lineWidth = Math.max(6, th + 4); ctx.lineCap = "round";
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+    ctx.strokeStyle = col; ctx.lineWidth = Math.max(4, th);
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(headStartX, headStartY); ctx.stroke();
+    ctx.strokeStyle = "#5c3416"; ctx.lineWidth = Math.max(8, th + 5);
+    ctx.beginPath(); ctx.moveTo(headStartX, headStartY); ctx.lineTo(x2, y2); ctx.stroke();
+    ctx.fillStyle = GOLD; ctx.beginPath(); ctx.arc(x2, y2, 4, 0, Math.PI * 2); ctx.fill();
+    ctx.restore(); return;
+  }
+  ctx.strokeStyle = "#090a0f"; ctx.lineWidth = Math.max(4, th + 3); ctx.lineCap = "round";
+  ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+  ctx.strokeStyle = col; ctx.lineWidth = Math.max(2, th); ctx.lineCap = "round";
+  ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+  ctx.fillStyle = GOLD; ctx.beginPath(); ctx.arc(x1 + (x2 - x1) * 0.18, y1 + (y2 - y1) * 0.18, th + 1.5, 0, Math.PI * 2); ctx.fill();
+  if (wt === "spear" || wt === "scythe") { ctx.fillStyle = WHITE; ctx.beginPath(); ctx.arc(x2, y2, th + 2.5, 0, Math.PI * 2); ctx.fill(); }
+  ctx.restore();
+}
+
+// =========================================================================
+// 3D-SHADED FIGHTER RENDERER WITH COMBAT CROUCH / FORWARD STANCE
+// =========================================================================
+function drawFighterModel(cx, bottomY, sc, bCol, bandCol, auraCol, wep, right, atk, blk, flash, walk, kicking = false, kickStyle = "snap", appearanceTier = 1, rooted = false, isRobot = false, helmCol = null, armorCol = null, punchStyle = "straight", throwingPose = false, combatStance = false) {
+  const col = flash > 0 ? WHITE : bCol;
+  const outlineCol = flash > 0 ? GOLD : "#07080d";
+  const bodyThicknessMult = isRobot ? 1.38 : 1.0;
+  const d = right ? 1 : -1;
+
+  // Fighters crouch slightly and lean forward during active combat
+  const stanceDrop = (combatStance && !kicking) ? 8.5 * sc : 0;
+  const leanX = (combatStance && !kicking) ? 7.5 * sc * d : 0;
+
+  const h = 105 * sc, top = bottomY - h + stanceDrop, hR = 15.5 * sc * (isRobot ? 1.12 : 1.0);
+  const figX = cx + leanX;
+
+  ctx.fillStyle = "rgba(0, 0, 0, 0.45)";
+  ctx.beginPath(); ctx.ellipse(cx - 4 * sc * d, bottomY + 3, 34 * sc * bodyThicknessMult, 8 * sc, 0, 0, Math.PI * 2); ctx.fill();
+
+  if (auraCol) {
+    ctx.strokeStyle = auraCol; ctx.lineWidth = 2.4;
+    ctx.beginPath(); ctx.ellipse(figX, top + h / 2 + 2, 32 * sc * bodyThicknessMult, h / 2 + 7, 0, 0, Math.PI * 2); ctx.stroke();
+  }
+
+  if (appearanceTier >= 4) {
+    ctx.strokeStyle = bandCol; ctx.lineWidth = 2.6;
+    ctx.beginPath(); ctx.arc(figX, top + hR, hR + 9 * sc, Math.PI * 1.15, Math.PI * 1.85); ctx.stroke();
+  }
+
+  const bx = figX - 10 * d, by = top + (kicking ? 3 * sc : 0) + hR - 2;
+  const wv1 = Math.sin(walk * 0.32 + 0.4) * 6.5;
+  ctx.strokeStyle = outlineCol; ctx.lineWidth = 6.5 * sc; ctx.lineCap = "round";
+  ctx.beginPath(); ctx.moveTo(bx, by); ctx.quadraticCurveTo(bx - 15 * d, by - 9 + wv1, bx - 30 * d, by - 4 + wv1); ctx.stroke();
+  ctx.strokeStyle = bandCol; ctx.lineWidth = 4 * sc;
+  ctx.beginPath(); ctx.moveTo(bx, by); ctx.quadraticCurveTo(bx - 15 * d, by - 9 + wv1, bx - 30 * d, by - 4 + wv1); ctx.stroke();
+
+  const headY = top + hR + (kicking ? 3 * sc : 0);
+  const ny = headY + hR, hy = bottomY - 38 * sc + stanceDrop * 0.55;
+  ctx.strokeStyle = "rgba(0, 0, 0, 0.55)"; ctx.lineWidth = 7 * sc; ctx.lineCap = "round";
+  ctx.beginPath(); ctx.moveTo(figX - 4 * sc * d, ny + 7 * sc); ctx.lineTo(figX - 14 * sc * d, ny + 22 * sc); ctx.stroke();
+
+  ctx.fillStyle = col; ctx.strokeStyle = outlineCol; ctx.lineWidth = 2.7 * sc;
+  if (isRobot) {
+    const rGrad = ctx.createLinearGradient(figX - hR, headY - hR, figX + hR, headY + hR);
+    rGrad.addColorStop(0, "#474e63"); rGrad.addColorStop(0.55, col); rGrad.addColorStop(1, "#11131a");
+    fillRoundRect(figX - hR, headY - hR, hR * 2, hR * 1.9, 6 * sc, rGrad, GOLD, 2.5 * sc);
+    ctx.fillStyle = RED;
+    ctx.fillRect(figX + (right ? 2 : -13) * sc, headY - 4 * sc, 11 * sc, 4.5 * sc);
+  } else {
+    const hGrad = ctx.createRadialGradient(figX - 4 * sc * d, headY - 5 * sc, 2 * sc, figX, headY, hR);
+    hGrad.addColorStop(0, "#4c546e"); hGrad.addColorStop(0.6, col); hGrad.addColorStop(1, "#06070c");
+    ctx.beginPath(); ctx.arc(figX, headY, hR, 0, Math.PI * 2); ctx.fillStyle = hGrad; ctx.fill();
+    ctx.strokeStyle = outlineCol; ctx.stroke();
+
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.24)"; ctx.lineWidth = 1.6 * sc;
+    ctx.beginPath(); ctx.arc(figX, headY, hR - 2 * sc, right ? -Math.PI * 0.8 : -Math.PI * 0.45, right ? -Math.PI * 0.2 : -Math.PI * 0.1); ctx.stroke();
+
+    if (helmCol) {
+      ctx.strokeStyle = helmCol; ctx.lineWidth = 4.2 * sc;
+      ctx.beginPath(); ctx.arc(figX, headY, hR + 1.5 * sc, Math.PI * 1.05, Math.PI * 1.95); ctx.stroke();
+    }
+    ctx.strokeStyle = bandCol; ctx.lineWidth = 4 * sc;
+    ctx.beginPath(); ctx.moveTo(figX - hR + 2, headY - 2.5 * sc); ctx.lineTo(figX + hR - 2, headY - 2.5 * sc); ctx.stroke();
+    ctx.fillStyle = appearanceTier >= 3 ? GOLD : WHITE;
+    ctx.beginPath(); ctx.ellipse(figX + 7.5 * sc * d, headY - 1 * sc, 3.6 * sc, 2.2 * sc, 0, 0, Math.PI * 2); ctx.fill();
+  }
+
+  const hipX = cx - leanX * 0.35;
+  if (isRobot) {
+    const tGrad = ctx.createLinearGradient(figX - 21 * sc, ny, hipX + 21 * sc, hy);
+    tGrad.addColorStop(0, "#4e566e"); tGrad.addColorStop(0.5, col); tGrad.addColorStop(1, "#101218");
+    fillRoundRect(figX - 21 * sc, ny, 42 * sc, hy - ny + 4 * sc, 8 * sc, tGrad, GOLD, 2.5 * sc);
+    ctx.fillStyle = RED; ctx.beginPath(); ctx.arc(figX + 4 * sc * d, ny + 18 * sc, 6.5 * sc, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = GOLD; ctx.beginPath(); ctx.arc(figX + 4 * sc * d, ny + 18 * sc, 3 * sc, 0, Math.PI * 2); ctx.fill();
+    fillRoundRect(figX - 27 * sc, ny - 2 * sc, 15 * sc, 16 * sc, 4 * sc, "#3a3f52", GOLD, 2);
+    fillRoundRect(figX + 12 * sc, ny - 2 * sc, 15 * sc, 16 * sc, 4 * sc, "#3a3f52", GOLD, 2);
+  } else {
+    ctx.strokeStyle = outlineCol; ctx.lineWidth = 18 * sc; ctx.lineCap = "round";
+    ctx.beginPath(); ctx.moveTo(figX, ny); ctx.lineTo(hipX, hy); ctx.stroke();
+    const bGrad = ctx.createLinearGradient(figX - 8 * sc, ny, hipX + 8 * sc, hy);
+    bGrad.addColorStop(0, "#3b4259"); bGrad.addColorStop(0.5, armorCol || col); bGrad.addColorStop(1, "#07080d");
+    ctx.strokeStyle = bGrad; ctx.lineWidth = 14.5 * sc;
+    ctx.beginPath(); ctx.moveTo(figX, ny); ctx.lineTo(hipX, hy); ctx.stroke();
+
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.16)"; ctx.lineWidth = 2.2 * sc;
+    ctx.beginPath(); ctx.moveTo(figX + 3.5 * sc * d, ny + 4 * sc); ctx.lineTo(hipX + 3.5 * sc * d, hy - 3 * sc); ctx.stroke();
+
+    ctx.fillStyle = bandCol;
+    ctx.beginPath(); ctx.moveTo(figX - 12 * sc, ny + 3 * sc); ctx.lineTo(figX + 12 * sc, ny + 3 * sc); ctx.lineTo(figX, ny + 15 * sc); ctx.closePath(); ctx.fill();
+  }
+
+  const ls = Math.sin(walk * 0.4) * 11;
+  const stanceSpread = combatStance ? 8 * sc : 0;
+  const backKneeX = hipX - 12 * sc * d - ls * 0.55, backKneeY = hy + 16 * sc;
+  const backFootX = hipX - 16 * sc * d - stanceSpread * d + ls, backFootY = bottomY;
+
+  ctx.strokeStyle = outlineCol; ctx.lineWidth = 10.5 * sc * bodyThicknessMult;
+  ctx.beginPath(); ctx.moveTo(hipX, hy); ctx.lineTo(backKneeX, backKneeY); ctx.lineTo(backFootX, backFootY); ctx.stroke();
+  ctx.strokeStyle = "#0b0d14"; ctx.lineWidth = 7.5 * sc * bodyThicknessMult;
+  ctx.beginPath(); ctx.moveTo(hipX, hy); ctx.lineTo(backKneeX, backKneeY); ctx.lineTo(backFootX, backFootY); ctx.stroke();
+
+  if (kicking) {
+    let kneeX = hipX + 18 * sc * d, kneeY = hy - 6 * sc, footX = hipX + 44 * sc * d, footY = hy - 14 * sc, arcCol = GOLD;
+    if (kickStyle === "high" || kickStyle === "axe" || kickStyle === "flip") {
+      kneeX = hipX + 16 * sc * d; kneeY = hy - 22 * sc; footX = hipX + 36 * sc * d; footY = top + 12 * sc; arcCol = GOLD;
+    } else if (kickStyle === "low") {
+      kneeX = hipX + 16 * sc * d; kneeY = hy + 14 * sc; footX = hipX + 44 * sc * d; footY = bottomY - 5 * sc; arcCol = "#a3e635";
+    } else if (kickStyle === "knee") {
+      kneeX = hipX + 24 * sc * d; kneeY = hy - 18 * sc; footX = hipX + 22 * sc * d; footY = hy + 4 * sc; arcCol = GOLD;
+    } else if (kickStyle === "back" || kickStyle === "horse") {
+      kneeX = hipX - 18 * sc * d; kneeY = hy - 4 * sc; footX = hipX - 48 * sc * d; footY = hy - 10 * sc; arcCol = ORANGE;
+    } else if (kickStyle === "round" || kickStyle === "stepSpin") {
+      kneeX = hipX + 20 * sc * d; kneeY = hy - 10 * sc; footX = hipX + 46 * sc * d; footY = hy - 22 * sc; arcCol = CYAN;
+    } else if (kickStyle === "crescent") {
+      kneeX = hipX + 22 * sc * d; kneeY = hy - 14 * sc; footX = hipX + 48 * sc * d; footY = hy - 30 * sc; arcCol = GREEN;
+    } else if (kickStyle === "sweep") {
+      kneeX = hipX + 20 * sc * d; kneeY = hy + 14 * sc; footX = hipX + 50 * sc * d; footY = bottomY - 4 * sc; arcCol = PURPLE;
+    } else if (kickStyle === "dragon") {
+      kneeX = hipX + 24 * sc * d; kneeY = hy - 18 * sc; footX = hipX + 52 * sc * d; footY = hy - 34 * sc; arcCol = ORANGE;
+    } else if (kickStyle === "fall") {
+      kneeX = hipX + 22 * sc * d; kneeY = hy + 6 * sc; footX = hipX + 52 * sc * d; footY = bottomY - 12 * sc; arcCol = "#fb7185";
+    } else if (kickStyle === "titan" || kickStyle === "jumpFront" || kickStyle === "jumpDouble" || kickStyle === "jumpSpin") {
+      kneeX = hipX + 26 * sc * d; kneeY = hy - 12 * sc; footX = hipX + 56 * sc * d; footY = hy - 20 * sc; arcCol = RED;
+    }
+
+    ctx.strokeStyle = outlineCol; ctx.lineWidth = 11.5 * sc * bodyThicknessMult;
+    ctx.beginPath(); ctx.moveTo(hipX, hy); ctx.lineTo(kneeX, kneeY); ctx.lineTo(footX, footY); ctx.stroke();
+    ctx.strokeStyle = col; ctx.lineWidth = 8 * sc * bodyThicknessMult;
+    ctx.beginPath(); ctx.moveTo(hipX, hy); ctx.lineTo(kneeX, kneeY); ctx.lineTo(footX, footY); ctx.stroke();
+
+    ctx.strokeStyle = arcCol; ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.arc(hipX + 12 * sc * d, hy - 4 * sc, 38 * sc, right ? -0.65 : Math.PI - 0.35, right ? 0.45 : Math.PI + 0.65);
+    ctx.stroke();
+  } else {
+    const frontKneeX = hipX + 14 * sc * d + ls * 0.55, frontKneeY = hy + 15 * sc;
+    const frontFootX = hipX + 16 * sc * d + stanceSpread * d - ls, frontFootY = bottomY;
+    ctx.strokeStyle = outlineCol; ctx.lineWidth = 11 * sc * bodyThicknessMult;
+    ctx.beginPath(); ctx.moveTo(hipX, hy); ctx.lineTo(frontKneeX, frontKneeY); ctx.lineTo(frontFootX, frontFootY); ctx.stroke();
+    const lGrad = ctx.createLinearGradient(hipX - 6 * sc, hy, hipX + 10 * sc, bottomY);
+    lGrad.addColorStop(0, "#384057"); lGrad.addColorStop(0.5, col); lGrad.addColorStop(1, "#07080d");
+    ctx.strokeStyle = lGrad; ctx.lineWidth = 8 * sc * bodyThicknessMult;
+    ctx.beginPath(); ctx.moveTo(hipX, hy); ctx.lineTo(frontKneeX, frontKneeY); ctx.lineTo(frontFootX, frontFootY); ctx.stroke();
+  }
+
+  if (rooted) {
+    ctx.strokeStyle = "#2ecc71"; ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(cx - 24 * sc, bottomY + 3); ctx.quadraticCurveTo(cx, bottomY - 16 * sc, cx + 24 * sc, bottomY - 8 * sc);
+    ctx.moveTo(cx + 22 * sc, bottomY + 3); ctx.quadraticCurveTo(cx, bottomY - 24 * sc, cx - 22 * sc, bottomY - 14 * sc);
+    ctx.stroke();
+  }
+
+  if (blk) {
+    ctx.strokeStyle = CYAN; ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.arc(figX + 15 * sc * d, ny + 35 * sc, 35 * sc, right ? -1.1 : 2.0, right ? 1.1 : 4.2); ctx.stroke();
+  }
+
+  const hx = figX + 14 * sc * d * (isRobot ? 1.2 : 1.0), hndY = ny + 18 * sc, wr = wep.range * sc;
+  let ex = atk ? hx + Math.min(wr, 130) * d : hx + (combatStance ? 28 : 24) * sc * d;
+  let ey = atk ? hndY + 12 : hndY - (combatStance ? 22 : 36) * sc;
+
+  if (atk && !kicking) {
+    if (punchStyle === "uppercut" || punchStyle === "upElbow") {
+      ex = hx + 28 * sc * d; ey = headY - 14 * sc;
+    } else if (punchStyle === "lowPunch") {
+      ex = hx + 36 * sc * d; ey = hy + 8 * sc;
+    } else if (punchStyle === "strongPunch" || punchStyle === "doublePunch") {
+      ex = hx + 48 * sc * d; ey = hndY - 2 * sc;
+    } else if (punchStyle === "spinPunch") {
+      ex = hx - 26 * sc * d; ey = hndY - 8 * sc;
+    } else if (punchStyle === "elbow") {
+      ex = hx + 22 * sc * d; ey = hndY - 4 * sc;
+    }
+  }
+
+  if (kicking) { ex = hx - 18 * sc * d; ey = hndY - 24 * sc; }
+  ctx.strokeStyle = outlineCol; ctx.lineWidth = 9 * sc * bodyThicknessMult;
+  ctx.beginPath(); ctx.moveTo(figX, ny + 6 * sc); ctx.lineTo(hx, hndY); ctx.stroke();
+  ctx.strokeStyle = col; ctx.lineWidth = 6.5 * sc * bodyThicknessMult;
+  ctx.beginPath(); ctx.moveTo(figX, ny + 6 * sc); ctx.lineTo(hx, hndY); ctx.stroke();
+
+  if (atk) {
+    ctx.strokeStyle = throwingPose ? PURPLE : wep.color; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(figX, ny + 25, Math.min(wr, 130), right ? -0.9 : 2.2, right ? 0.9 : 4.0); ctx.stroke();
+  }
+  drawWeaponGraphic(wep.type, wep.color, hx, hndY, ex, ey, 5 * sc);
+}
+
+// =========================================================================
+// BACKGROUND SPECTATORS (PEOPLE WATCHING THE FIGHT) + TREES + WEATHER
+// =========================================================================
+const ARENA_SPECTATORS = [
+  { x: 104, scale: 1.02, phase: 0.2, col: "#1b2232", band: CYAN },
+  { x: 164, scale: 0.96, phase: 1.1, col: "#291a24", band: ORANGE },
+  { x: 224, scale: 1.06, phase: 2.0, col: "#172b22", band: GREEN },
+  { x: 284, scale: 0.94, phase: 2.9, col: "#261c36", band: PURPLE },
+  { x: 636, scale: 0.96, phase: 0.8, col: "#261c36", band: PURPLE },
+  { x: 696, scale: 1.06, phase: 1.7, col: "#172b22", band: GREEN },
+  { x: 756, scale: 0.96, phase: 2.5, col: "#291a24", band: ORANGE },
+  { x: 816, scale: 1.02, phase: 3.4, col: "#1b2232", band: GOLD }
+];
+
+function drawBackgroundSpectators(active) {
+  const now = performance.now() * 0.004;
+  const cheerAmp = active ? (combatEngaged ? (4 + crowdExcitement * 6) : 1.4) : 0.3;
+
+  ARENA_SPECTATORS.forEach((sp, idx) => {
+    const sc = sp.scale;
+    const hop = active ? Math.abs(Math.sin(now + sp.phase)) * cheerAmp : 0;
+    const baseY = GROUND_Y - 2;
+    const faceDir = sp.x < WIDTH / 2 ? 1 : -1;
+    const hr = 12 * sc;
+    const headY = baseY - 84 * sc - hop;
+    const neckY = headY + hr;
+    const hipY = baseY - 34 * sc - hop * 0.5;
+    const sx = sp.x;
+
+    ctx.fillStyle = "rgba(0, 0, 0, 0.42)";
+    ctx.beginPath(); ctx.ellipse(sx - 3 * faceDir, baseY + 3, 24 * sc, 6 * sc, 0, 0, Math.PI * 2); ctx.fill();
+
+    ctx.lineCap = "round";
+    ctx.strokeStyle = "#07080d"; ctx.lineWidth = 9 * sc;
+    ctx.beginPath(); ctx.moveTo(sx, hipY); ctx.lineTo(sx - 8 * sc * faceDir, baseY); ctx.stroke();
+    ctx.strokeStyle = "#0e111a"; ctx.lineWidth = 6.2 * sc;
+    ctx.beginPath(); ctx.moveTo(sx, hipY); ctx.lineTo(sx - 8 * sc * faceDir, baseY); ctx.stroke();
+    ctx.strokeStyle = "#07080d"; ctx.lineWidth = 9.5 * sc;
+    ctx.beginPath(); ctx.moveTo(sx, hipY); ctx.lineTo(sx + 9 * sc * faceDir, baseY); ctx.stroke();
+    const lg = ctx.createLinearGradient(sx - 4 * sc, hipY, sx + 8 * sc, baseY);
+    lg.addColorStop(0, "#3a4258"); lg.addColorStop(0.5, sp.col); lg.addColorStop(1, "#06070b");
+    ctx.strokeStyle = lg; ctx.lineWidth = 6.8 * sc;
+    ctx.beginPath(); ctx.moveTo(sx, hipY); ctx.lineTo(sx + 9 * sc * faceDir, baseY); ctx.stroke();
+
+    ctx.strokeStyle = "#07080d"; ctx.lineWidth = 19 * sc;
+    ctx.beginPath(); ctx.moveTo(sx, neckY + 2 * sc); ctx.lineTo(sx, hipY); ctx.stroke();
+    const tg = ctx.createLinearGradient(sx - 9 * sc, neckY, sx + 9 * sc, hipY);
+    tg.addColorStop(0, "#4a526c"); tg.addColorStop(0.45, sp.col); tg.addColorStop(1, "#06070b");
+    ctx.strokeStyle = tg; ctx.lineWidth = 15 * sc;
+    ctx.beginPath(); ctx.moveTo(sx, neckY + 2 * sc); ctx.lineTo(sx, hipY); ctx.stroke();
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.16)"; ctx.lineWidth = 2.2 * sc;
+    ctx.beginPath(); ctx.moveTo(sx + 4 * sc * faceDir, neckY + 6 * sc); ctx.lineTo(sx + 4 * sc * faceDir, hipY - 4 * sc); ctx.stroke();
+    ctx.fillStyle = sp.band;
+    ctx.beginPath(); ctx.moveTo(sx - 8 * sc, neckY + 4 * sc); ctx.lineTo(sx + 8 * sc, neckY + 4 * sc); ctx.lineTo(sx, neckY + 15 * sc); ctx.closePath(); ctx.fill();
+
+    const armSwing = Math.sin(now * 1.4 + sp.phase) * 3 * sc;
+    const shoulderY = neckY + 7 * sc;
+    const cheer = combatEngaged && idx % 2 === 0;
+    const handX = sx + (cheer ? 12 : 8) * sc * faceDir;
+    const handY = cheer ? (headY - 6 * sc + Math.sin(now * 2.6 + sp.phase) * 9 * sc) : (hipY - 6 * sc + armSwing);
+    ctx.strokeStyle = "#07080d"; ctx.lineWidth = 8.5 * sc;
+    ctx.beginPath(); ctx.moveTo(sx, shoulderY); ctx.lineTo(handX, handY); ctx.stroke();
+    ctx.strokeStyle = sp.col; ctx.lineWidth = 5.8 * sc;
+    ctx.beginPath(); ctx.moveTo(sx, shoulderY); ctx.lineTo(handX, handY); ctx.stroke();
+    if (cheer) {
+      const hx2 = sx - 12 * sc * faceDir, hy2 = headY - 4 * sc + Math.sin(now * 2.6 + sp.phase + 1.4) * 9 * sc;
+      ctx.strokeStyle = "#07080d"; ctx.lineWidth = 8.5 * sc;
+      ctx.beginPath(); ctx.moveTo(sx, shoulderY); ctx.lineTo(hx2, hy2); ctx.stroke();
+      ctx.strokeStyle = sp.col; ctx.lineWidth = 5.8 * sc;
+      ctx.beginPath(); ctx.moveTo(sx, shoulderY); ctx.lineTo(hx2, hy2); ctx.stroke();
+    }
+
+    const hg = ctx.createRadialGradient(sx - 4 * sc * faceDir, headY - 5 * sc, 2 * sc, sx, headY, hr);
+    hg.addColorStop(0, "#5a6280"); hg.addColorStop(0.6, sp.col); hg.addColorStop(1, "#05060a");
+    ctx.beginPath(); ctx.arc(sx, headY, hr, 0, Math.PI * 2); ctx.fillStyle = hg; ctx.fill();
+    ctx.strokeStyle = "#07080d"; ctx.lineWidth = 2.4 * sc; ctx.stroke();
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.22)"; ctx.lineWidth = 1.6 * sc;
+    ctx.beginPath(); ctx.arc(sx, headY, hr - 2 * sc, faceDir > 0 ? -Math.PI * 0.8 : -Math.PI * 0.45, faceDir > 0 ? -Math.PI * 0.2 : -Math.PI * 0.1); ctx.stroke();
+    ctx.strokeStyle = sp.band; ctx.lineWidth = 3.4 * sc;
+    ctx.beginPath(); ctx.moveTo(sx - hr + 2, headY - 3 * sc); ctx.lineTo(sx + hr - 2, headY - 3 * sc); ctx.stroke();
+    ctx.fillStyle = WHITE;
+    ctx.beginPath(); ctx.ellipse(sx + 5.5 * sc * faceDir, headY - 1 * sc, 3 * sc, 1.9 * sc, 0, 0, Math.PI * 2); ctx.fill();
+  });
+}
+
+const bats = Array.from({ length: 8 }, (_, i) => ({
+  x: Math.random() * WIDTH, y: 55 + Math.random() * 145,
+  spd: (1.2 + Math.random() * 1.5) * (i % 2 === 0 ? 1 : -1), wing: Math.random() * 10
+}));
+const rainDrops = Array.from({ length: 95 }, () => ({
+  x: Math.random() * WIDTH, y: Math.random() * HEIGHT, len: 11 + Math.random() * 10, spd: 10 + Math.random() * 5
+}));
+const windStreaks = Array.from({ length: 20 }, () => ({
+  x: Math.random() * WIDTH, y: 70 + Math.random() * 340, w: 40 + Math.random() * 60, spd: 13 + Math.random() * 8
+}));
+
+const ARENA_TREES = [
+  { x: 64, trunkW: 15, trunkH: 138, swayPhase: 0.4, leafCol: "#2e6f36", hiCol: "#56a84c" },
+  { x: WIDTH - 68, trunkW: 16, trunkH: 146, swayPhase: 2.1, leafCol: "#255e32", hiCol: "#489643" }
+];
+
+const fallingLeaves = Array.from({ length: 26 }, (_, i) => {
+  const srcTree = ARENA_TREES[i % 2];
+  return {
+    x: srcTree.x + (Math.random() - 0.5) * 75,
+    y: GROUND_Y - 125 + Math.random() * 85,
+    vx: 1.2 + Math.random() * 1.6,
+    vy: 0.7 + Math.random() * 0.9,
+    rot: Math.random() * Math.PI * 2,
+    vRot: (Math.random() - 0.5) * 0.09,
+    size: 5 + Math.random() * 3.5,
+    sway: Math.random() * Math.PI * 2,
+    col: i % 3 === 0 ? "#88b838" : (i % 2 === 0 ? "#4ca645" : "#2d6e35")
+  };
+});
+
+function drawTwoArenaTreesAndFallingLeaves(active) {
+  const wMode = WEATHER_MODES[weatherIndex];
+  const windFactor = wMode === "WIND" || wMode === "LIGHTNING" ? 2.4 : 1.0;
+
+  ARENA_TREES.forEach(tr => {
+    const sway = active ? Math.sin(performance.now() * 0.0022 + tr.swayPhase) * (4.5 * windFactor) : 0;
+    const baseY = GROUND_Y;
+    const topY = baseY - tr.trunkH;
+
+    ctx.fillStyle = "rgba(0, 0, 0, 0.32)";
+    ctx.beginPath(); ctx.ellipse(tr.x + 6, baseY + 2, 26, 6, 0, 0, Math.PI * 2); ctx.fill();
+
+    ctx.fillStyle = "#2b1910"; ctx.strokeStyle = "#120a06"; ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(tr.x - tr.trunkW * 0.65, baseY);
+    ctx.quadraticCurveTo(tr.x + sway * 0.4, (baseY + topY) / 2, tr.x - tr.trunkW * 0.45 + sway, topY);
+    ctx.lineTo(tr.x + tr.trunkW * 0.45 + sway, topY);
+    ctx.quadraticCurveTo(tr.x + tr.trunkW * 0.5 + sway * 0.4, (baseY + topY) / 2, tr.x + tr.trunkW * 0.65, baseY);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+
+    ctx.strokeStyle = "#2b1910"; ctx.lineWidth = 5; ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(tr.x + sway * 0.7, topY + 28); ctx.lineTo(tr.x - 28 + sway, topY + 6);
+    ctx.moveTo(tr.x + sway * 0.75, topY + 18); ctx.lineTo(tr.x + 28 + sway, topY - 4);
+    ctx.stroke();
+
+    const puffs = [
+      [-26, 4, 24, tr.leafCol],
+      [26, -2, 24, tr.leafCol],
+      [0, -14, 28, tr.hiCol],
+      [-12, -8, 20, tr.hiCol]
+    ];
+    puffs.forEach(([ox, oy, rad, pCol]) => {
+      ctx.fillStyle = pCol;
+      ctx.beginPath(); ctx.arc(tr.x + ox + sway, topY + oy, rad, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = "rgba(10, 24, 12, 0.45)"; ctx.lineWidth = 1.8; ctx.stroke();
+    });
+  });
+
+  fallingLeaves.forEach(lf => {
+    if (active) {
+      lf.sway += 0.06 * windFactor;
+      lf.x += (lf.vx * windFactor) + Math.sin(lf.sway) * 0.85;
+      lf.y += lf.vy;
+      lf.rot += lf.vRot * windFactor;
+      if (lf.y > GROUND_Y - 2 || lf.x > WIDTH + 25) {
+        const srcTree = ARENA_TREES[(Math.random() < 0.5 ? 0 : 1)];
+        lf.x = srcTree.x + (Math.random() - 0.5) * 65;
+        lf.y = GROUND_Y - 135 - Math.random() * 25;
+        lf.vx = (1.1 + Math.random() * 1.5) * windFactor;
+        lf.vy = 0.65 + Math.random() * 0.85;
+      }
+    }
+
+    ctx.save();
+    ctx.translate(lf.x, lf.y);
+    ctx.rotate(lf.rot);
+    ctx.fillStyle = lf.col;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, lf.size, lf.size * 0.48, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "rgba(15, 35, 15, 0.4)"; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(-lf.size * 0.7, 0); ctx.lineTo(lf.size * 0.7, 0); ctx.stroke();
+    ctx.restore();
+  });
+}
+
+const WEATHER_MODES = ["MOONLIT", "RAIN", "WIND", "LIGHTNING"];
+let weatherIndex = 0, weatherAutoTimer = 0, lightningAlpha = 0, boltPts = null;
+
+function triggerLightning() {
+  lightningAlpha = 0.78;
+  sfx.thunder();
+  const startX = 160 + Math.random() * (WIDTH - 320);
+  let curX = startX, curY = 0;
+  boltPts = [[curX, curY]];
+  while (curY < GROUND_Y) {
+    curX += (Math.random() - 0.5) * 46;
+    curY += 28 + Math.random() * 24;
+    boltPts.push([curX, curY]);
+  }
+}
+
+function drawArenaBackground(mode, active) {
+  if (mode === "TRAINING") {
+    if (trainingBgImg && trainingBgImg.complete && trainingBgImg.naturalWidth > 0) {
+      ctx.drawImage(trainingBgImg, 0, 0, WIDTH, HEIGHT);
+      ctx.fillStyle = "rgba(10, 14, 22, 0.34)"; ctx.fillRect(0, 0, WIDTH, HEIGHT);
+      return;
+    }
+    ctx.fillStyle = "#26323d"; ctx.fillRect(0, 0, WIDTH, HEIGHT);
+    ctx.strokeStyle = "#485a6b"; ctx.lineWidth = 3; ctx.strokeRect(110, 120, 700, 315);
+    return;
+  }
+
+  if (mode === "CITADEL") {
+    if (active) {
+      citadelBgTimer++;
+      if (citadelBgTimer > 420) { citadelBgTimer = 0; currentCitadelBgIdx = (currentCitadelBgIdx + 1) % 4; }
+    }
+    const cPhoto = citadelPhotos[currentCitadelBgIdx];
+    if (cPhoto && cPhoto.complete && cPhoto.naturalWidth > 0) {
+      ctx.drawImage(cPhoto, 0, 0, WIDTH, HEIGHT);
+      ctx.fillStyle = "rgba(12, 8, 22, 0.34)"; ctx.fillRect(0, 0, WIDTH, HEIGHT);
+    } else {
+      ctx.fillStyle = "#160d24"; ctx.fillRect(0, 0, WIDTH, HEIGHT);
+      ctx.fillStyle = "#26153d";
+      for (let px = 60; px < WIDTH; px += 150) {
+        ctx.fillRect(px, 110, 36, HEIGHT - 185);
+        ctx.fillStyle = GOLD; ctx.fillRect(px - 6, 102, 48, 10); ctx.fillStyle = "#26153d";
+      }
+    }
+    return;
+  }
+
+  const shouldCycleBg = active && !(battleMode === "PVP" && netState.role === "CLIENT");
+  if (shouldCycleBg) {
+    bgSwitchTimer++;
+    if (bgSwitchTimer > 540) { bgSwitchTimer = 0; currentBgIdx = (currentBgIdx + 1) % 6; }
+  }
+  const photo = bgPhotos[currentBgIdx];
+  if (photo && photo.complete && photo.naturalWidth > 0) {
+    ctx.drawImage(photo, 0, 0, WIDTH, HEIGHT);
+    ctx.fillStyle = "rgba(10, 8, 18, 0.36)"; ctx.fillRect(0, 0, WIDTH, HEIGHT);
+  } else {
+    ctx.fillStyle = mode === "PVP" ? "#241633" : (WEATHER_MODES[weatherIndex] === "LIGHTNING" ? "#1d1528" : "#4a2826");
+    ctx.fillRect(0, 0, WIDTH, HEIGHT);
+  }
+
+  if (mode === "MISSION") {
+    const act = getCurrentAct();
+    ctx.fillStyle = act.bgTint;
+    ctx.fillRect(0, 0, WIDTH, HEIGHT);
+    if (act.id === 1) {
+      ctx.fillStyle = "rgba(12, 26, 16, 0.5)";
+      for (let tx = 140; tx < WIDTH - 100; tx += 190) ctx.fillRect(tx, 90, 24, GROUND_Y - 90);
+    } else if (act.id === 2) {
+      ctx.fillStyle = "rgba(18, 36, 56, 0.5)";
+      for (let px = 160; px < WIDTH - 120; px += 240) ctx.fillRect(px, 135, 38, GROUND_Y - 135);
+    } else if (act.id === 3) {
+      ctx.fillStyle = "rgba(38, 14, 24, 0.55)";
+      for (let px = 150; px < WIDTH - 120; px += 220) {
+        ctx.fillRect(px, 110, 34, GROUND_Y - 110);
+        ctx.fillStyle = "rgba(220, 40, 40, 0.35)"; ctx.fillRect(px + 14, 120, 6, GROUND_Y - 130);
+        ctx.fillStyle = "rgba(38, 14, 24, 0.55)";
+      }
+    }
+  }
+}
+
+function drawMoonAndBats(moonX, moonY, moonR) {
+  ctx.fillStyle = "rgba(255, 225, 140, 0.15)";
+  ctx.beginPath(); ctx.arc(moonX, moonY, moonR * 1.65, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "#fff2c6";
+  ctx.beginPath(); ctx.arc(moonX, moonY, moonR, 0, Math.PI * 2); ctx.fill();
+
+  bats.forEach(b => {
+    b.x += b.spd; b.wing += 0.35; b.y += Math.sin(b.wing * 0.4) * 0.5;
+    if (b.x > WIDTH + 30) b.x = -30; if (b.x < -30) b.x = WIDTH + 30;
+    const flap = Math.sin(b.wing) * 6;
+    ctx.strokeStyle = "#08060c"; ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(b.x - 10, b.y + flap); ctx.quadraticCurveTo(b.x - 4, b.y - 4, b.x, b.y);
+    ctx.quadraticCurveTo(b.x + 4, b.y - 4, b.x + 10, b.y + flap); ctx.stroke();
+  });
+}
+
+function drawWeatherEffects(active) {
+  if (!active) return;
+  const shouldCycleWeather = !(battleMode === "PVP" && netState.role === "CLIENT");
+  if (shouldCycleWeather) {
+    weatherAutoTimer++;
+    if (weatherAutoTimer > 420) { weatherAutoTimer = 0; weatherIndex = (weatherIndex + 1) % WEATHER_MODES.length; }
+  }
+  const wMode = WEATHER_MODES[weatherIndex];
+  const hasRain = wMode === "RAIN" || wMode === "LIGHTNING";
+  const hasWind = wMode === "WIND" || wMode === "LIGHTNING";
+  const hasLightning = wMode === "LIGHTNING";
+
+  if (hasWind) {
+    if (Math.random() < 0.04) sfx.windGust();
+    ctx.strokeStyle = "rgba(215, 238, 255, 0.25)"; ctx.lineWidth = 1.6;
+    windStreaks.forEach(s => {
+      s.x += s.spd; s.y += Math.sin(s.x * 0.02) * 0.8;
+      if (s.x > WIDTH + 40) { s.x = -s.w; s.y = 70 + Math.random() * 330; }
+      ctx.beginPath(); ctx.moveTo(s.x, s.y); ctx.lineTo(s.x + s.w, s.y - 3); ctx.stroke();
+    });
+  }
+  if (hasRain) {
+    if (Math.random() < 0.28) sfx.rainDrop();
+    ctx.strokeStyle = "rgba(160, 210, 255, 0.5)"; ctx.lineWidth = 1.5;
+    const tiltX = hasWind ? 5.5 : 1.5;
+    rainDrops.forEach(d => {
+      d.x += tiltX; d.y += d.spd;
+      if (d.y > GROUND_Y) { d.y = -15; d.x = Math.random() * WIDTH; }
+      if (d.x > WIDTH) d.x = 0;
+      ctx.beginPath(); ctx.moveTo(d.x, d.y); ctx.lineTo(d.x + tiltX * 1.4, d.y + d.len); ctx.stroke();
+    });
+  }
+  if (hasLightning && lightningAlpha <= 0.02 && Math.random() < 0.012) triggerLightning();
+  if (lightningAlpha > 0) {
+    ctx.fillStyle = `rgba(225, 240, 255, ${lightningAlpha * 0.45})`; ctx.fillRect(0, 0, WIDTH, HEIGHT);
+    if (boltPts) {
+      ctx.strokeStyle = `rgba(190, 235, 255, ${lightningAlpha})`; ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      boltPts.forEach(([px, py], idx) => { if (idx === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py); });
+      ctx.stroke();
+    }
+    lightningAlpha -= 0.055;
+    if (lightningAlpha <= 0) boltPts = null;
+  }
+}
+
+function spawnSpark(x, y, col) {
+  crowdExcitement = Math.min(1, crowdExcitement + 0.35);
+  for (let i = 0; i < 8; i++) {
+    const ang = (Math.PI * 2 * i) / 8 + Math.random() * 0.4;
+    const spd = 2 + Math.random() * 4;
+    sparks.push({ x, y, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd, life: 16, col });
+  }
+}
+
+function engageCombatFromPlayer() {
+  if (!combatEngaged) {
+    combatEngaged = true;
+    crowdExcitement = 0.65;
+  }
+}
+
+class Fighter {
+  constructor(x, y, isPlayer = true, isP2 = false, customScale = null) {
+    this.x = x; this.y = y; this.w = 44; this.h = 105; this.isPlayer = isPlayer; this.isP2 = isP2;
+    this.customScale = customScale;
+    this.facingRight = isPlayer; this.velY = 0; this.isJumping = false; this.isBlocking = false;
+    this.attackCooldown = 0; this.throwCooldown = 0; this.isAttacking = false; this.isKicking = false;
+    this.kickStyle = "snap"; this.punchStyle = "straight"; this.isThrowingPose = false;
+    this.hitFlash = 0; this.walkCycle = 0; this.scale = 1.0; this.rootTimer = 0;
+    this.appearanceTier = 1; this.isRobot = false; this.bossIdentity = "";
+    this.resetStats();
+  }
+  get centerX() { return this.x + this.w / 2; }
+  get centerY() { return this.y + this.h / 2; }
+  get bottom() { return this.y + this.h; }
+  resetStats() {
+    if (this.isPlayer) {
+      const c = CHARACTERS[gameData.equippedChar], w = WEAPONS[gameData.equippedWeapon];
+      const m = MAGICS[gameData.equippedMagic], st = FIGHT_STYLES[gameData.equippedStyle];
+      const th = THROWABLES[gameData.equippedThrowable];
+      const helm = HELMETS[gameData.equippedHelmet] || HELMETS["Light Helmet"];
+      const arm = ARMORS[gameData.equippedArmor] || ARMORS["Cloth"];
+      const kInf = KICKS[gameData.equippedKick] || KICKS["Front Snap Kick"];
+      const pInf = PUNCHES[gameData.equippedPunch] || PUNCHES["Straight Punch"];
+      const grInf = THROWS[gameData.equippedThrow] || THROWS["Forward Throw"];
+      const hpExtra = (gameData.equippedChar === "Cyber Samurai" ? 40 : 0) + (gameData.equippedChar === "Eclipse Titan" ? 80 : 0);
+      const dmgMult = gameData.equippedChar === "Cyber Samurai" ? 1.25 : (gameData.equippedChar === "Eclipse Titan" ? 1.25 : 1.0);
+      this.maxHp = 110 + gameData.maxHpBonus + hpExtra + (gameData.level - 1) * 14;
+      this.hp = this.maxHp;
+      this.speed = c.speed * st.spdMult;
+      this.cdMult = st.cdMult;
+      this.blockReduce = Math.max(0.05, st.blockReduce * (1 - arm.bodyDef * 0.45));
+      this.helmDef = helm.headDef;
+      this.bodyDef = arm.bodyDef;
+      this.helmInfo = helm; this.armorInfo = arm;
+      this.damage = Math.floor(w.damage * dmgMult) + Math.floor((gameData.level - 1) * 2.5);
+      this.kickDamage = Math.max(12, Math.floor(this.damage * kInf.dmgMult) + arm.kickBonus);
+      this.punchDamage = Math.max(10, Math.floor((this.damage * 0.78 + (gameData.level - 1) * 2) * pInf.dmgMult));
+      this.grappleDamage = Math.max(16, Math.floor((this.damage + arm.kickBonus) * grInf.dmgMult));
+      this.kickInfo = kInf; this.punchInfo = pInf; this.grappleInfo = grInf;
+      this.wepInfo = w; this.wepRange = w.range; this.color = c.color; this.band = c.band; this.aura = c.aura;
+      this.magicInfo = m; this.magicDamage = m.damage + gameData.magicBonus;
+      this.throwInfo = th;
+      this.throwDamage = th.damage + (gameData.equippedChar === "Ronin Phantom" ? Math.floor(th.damage * 0.3) : 0);
+      this.scale = 1.0;
+      this.appearanceTier = Math.min(4, 1 + Math.floor((gameData.level - 1) / 2));
+      this.isRobot = false; this.bossIdentity = "";
+    } else if (this.isP2) {
+      const c = CHARACTERS[gameData.p2Char], w = WEAPONS[gameData.p2Weapon];
+      this.maxHp = 110 + gameData.maxHpBonus; this.hp = this.maxHp; this.speed = c.speed; this.cdMult = 1.0; this.blockReduce = 0.2;
+      this.helmDef = 0.1; this.bodyDef = 0.1; this.helmInfo = HELMETS["Light Helmet"]; this.armorInfo = ARMORS["Cloth"];
+      this.damage = w.damage; this.kickDamage = Math.floor(w.damage * 1.2); this.punchDamage = Math.floor(w.damage * 0.85); this.grappleDamage = Math.floor(w.damage * 1.35);
+      this.kickInfo = KICKS["Roundhouse Kick"]; this.punchInfo = PUNCHES["Straight Punch"]; this.grappleInfo = THROWS["Forward Throw"];
+      this.wepInfo = w; this.wepRange = w.range; this.color = c.color; this.band = c.band; this.aura = c.aura;
+      this.magicInfo = MAGICS["Hell Fireball"]; this.magicDamage = 40 + gameData.magicBonus;
+      this.throwInfo = THROWABLES["Kunai"]; this.throwDamage = 18; this.scale = 1.0; this.appearanceTier = 2;
+      this.isRobot = false; this.bossIdentity = "";
+    } else if (battleMode === "CITADEL") {
+      const s = citadelRound;
+      this.scale = this.customScale || (1.0 + s * 0.03);
+      this.maxHp = 85 + s * 32; this.hp = this.maxHp;
+      this.speed = Math.min(8.5, 3.6 + s * 0.35);
+      this.cdMult = 1.0; this.blockReduce = 0.22; this.helmDef = 0.15; this.bodyDef = 0.15;
+      this.helmInfo = HELMETS["Light Helmet"]; this.armorInfo = ARMORS["Cloth"];
+      this.damage = 12 + s * 4; this.kickDamage = 14 + s * 4; this.punchDamage = 11 + s * 3; this.grappleDamage = 18 + s * 5;
+      this.kickInfo = KICKS["Roundhouse Kick"]; this.punchInfo = PUNCHES["Strong Punch"]; this.grappleInfo = THROWS["Suplex"];
+      this.wepRange = Math.floor(75 * this.scale);
+      this.wepInfo = s >= 7 ? WEAPONS["Titan Giant Cleaver"] : WEAPONS["Golden Katana"];
+      this.color = "#231433"; this.band = PURPLE; this.aura = s >= 4 ? PURPLE : null;
+      this.magicInfo = MAGICS["Sawblade Trap"]; this.magicDamage = 26 + s * 4;
+      this.throwInfo = THROWABLES["Shuriken"]; this.throwDamage = 15 + s * 2;
+      this.appearanceTier = Math.min(4, 1 + Math.floor(s / 3));
+      this.isRobot = s >= 8; this.bossIdentity = "";
+    } else {
+      const spec = getCurrentStageEnemySpec();
+      const gate = getStageGateStatus(spec);
+      currentEnemyOverpowered = false;
+      const hpMult = gate.ready ? 1.0 : 2.55;
+      const dmgMult = gate.ready ? 1.0 : 2.15;
+      const spdMult = gate.ready ? 1.0 : 1.32;
+
+      this.scale = this.customScale || (spec.scale * (gate.ready ? 1.0 : 1.12));
+      this.maxHp = Math.floor(spec.hp * hpMult); this.hp = this.maxHp;
+      this.speed = (spec.isBoss ? (spec.name === "TITAN" ? 4.4 : 6.4) : (3.6 + spec.stepIndex * 0.45)) * spdMult;
+      this.cdMult = gate.ready ? (spec.isBoss ? 0.92 : 1.05) : 0.72;
+      this.blockReduce = gate.ready ? (spec.name === "TITAN" ? 0.14 : 0.22) : 0.08;
+      this.helmDef = 0.1; this.bodyDef = 0.1;
+      this.helmInfo = HELMETS["Light Helmet"]; this.armorInfo = ARMORS["Cloth"];
+      this.damage = Math.floor(spec.dmg * dmgMult);
+      this.kickDamage = Math.floor(this.damage * 1.18);
+      this.punchDamage = Math.floor(this.damage * 0.9);
+      this.grappleDamage = Math.floor(this.damage * 1.45);
+      this.kickInfo = spec.isBoss ? KICKS["Dragon Heel Kick"] : KICKS["Front Snap Kick"];
+      this.punchInfo = spec.isBoss ? PUNCHES["Strong Punch"] : PUNCHES["Straight Punch"];
+      this.grappleInfo = THROWS["Forward Throw"];
+      this.wepInfo = WEAPONS[spec.wep] || WEAPONS["Ninja Sword"];
+      this.wepRange = Math.floor(this.wepInfo.range * (spec.isRobot ? 1.15 : 1.0));
+      this.color = spec.col; this.band = gate.ready ? spec.band : RED;
+      this.aura = !gate.ready ? RED : (spec.aura || (spec.isBoss ? spec.band : null));
+      this.magicInfo = spec.name === "HERMIT" ? MAGICS["Lightning Strike"] : (spec.name === "TITAN" ? MAGICS["Titan Magnet Pull"] : MAGICS["Sawblade Trap"]);
+      this.magicDamage = Math.floor((spec.name === "TITAN" ? 44 : (spec.name === "HERMIT" ? 34 : 20)) * dmgMult);
+      this.throwInfo = spec.name === "LYNX" ? THROWABLES["Chakram"] : THROWABLES["Shuriken"];
+      this.throwDamage = Math.floor((spec.name === "LYNX" ? 24 : 14) * dmgMult);
+      this.appearanceTier = spec.tier;
+      this.isRobot = !!spec.isRobot;
+      this.bossIdentity = spec.isBoss ? spec.name : "";
+    }
+    this.magicEnergy = 0; this.isBlocking = false; this.rootTimer = 0;
+  }
+  usePotion() {
+    if (gameData.potions > 0 && this.hp < this.maxHp) {
+      gameData.potions--;
+      this.hp = Math.min(this.maxHp, this.hp + 55);
+      saveGameProgress();
+      sfx.heal(); spawnSpark(this.centerX, this.centerY, GREEN);
+      return true;
+    }
+    return false;
+  }
+  throwOrGrapple(t, projList) {
+    if (this.throwCooldown !== 0 || this.isBlocking) return;
+    if (this.isPlayer) engageCombatFromPlayer();
+    const dist = Math.abs(t.centerX - this.centerX);
+    if (dist <= 78 && Math.abs(t.bottom - this.bottom) < 35) {
+      this.throwCooldown = 36;
+      this.isAttacking = true;
+      this.isThrowingPose = true;
+      this.attackCooldown = 16;
+      const grInf = this.grappleInfo || THROWS["Forward Throw"];
+      const dir = this.facingRight ? 1 : -1;
+      if (this.isPlayer) {
+        registerMoveVariety(`throw_${this.grappleInfo ? gameData.equippedThrow : "Forward Throw"}`);
+        sfx.throwGrapple();
+      }
+      t.x = Math.max(15, Math.min(WIDTH - t.w - 15, t.x + dir * grInf.push));
+      const tierMult = this.isPlayer ? getCurrentStyleTier().mult : 1.0;
+      const dmg = Math.floor(this.grappleDamage * tierMult);
+      t.takeDamage(dmg, "body");
+      spawnSpark(t.centerX, t.centerY, grInf.color);
+      this.magicEnergy = Math.min(100, this.magicEnergy + 24);
+      setTimeout(() => { this.isThrowingPose = false; }, 220);
+      return;
+    }
+    this.throwCooldown = this.throwInfo.cooldown;
+    const dir = this.facingRight ? 1 : -1;
+    if (this.isPlayer) {
+      registerMoveVariety(`item_${gameData.equippedThrowable}`);
+      sfx.throwWep();
+    }
+    projList.push(new ThrowableProjectile(this.centerX + dir * 24, this.centerY - 6, dir, this.throwDamage, this.throwInfo, this.isPlayer));
+  }
+  movePlayer(keys, mIn) {
+    const kb = gameData.keybinds;
+    let mv = false;
+    if (this.isPlayer) {
+      this.isBlocking = (!!keys[kb.block] || !!mIn.block) && !this.isAttacking && !this.isKicking;
+      if (!this.isBlocking) {
+        if ((!!keys[kb.left] || !!mIn.left) && this.x > 10) { this.x -= this.speed; this.facingRight = false; mv = true; }
+        if ((!!keys[kb.right] || !!mIn.right) && this.x + this.w < WIDTH - 10) { this.x += this.speed; this.facingRight = true; mv = true; }
+        if ((!!keys[kb.jump] || !!mIn.jump) && !this.isJumping) { this.velY = -16; this.isJumping = true; }
+      }
+    } else if (this.isP2) {
+      if (netState.role === "HOST" && netState.conn && netState.conn.open) {
+        const rIn = netState.remoteInput;
+        this.isBlocking = !!rIn.block && !this.isAttacking && !this.isKicking;
+        if (!this.isBlocking) {
+          if (rIn.left && this.x > 10) { this.x -= this.speed; this.facingRight = false; mv = true; }
+          if (rIn.right && this.x + this.w < WIDTH - 10) { this.x += this.speed; this.facingRight = true; mv = true; }
+          if (rIn.jump && !this.isJumping) { this.velY = -16; this.isJumping = true; }
+        }
+      } else if (netState.role === "NONE") {
+        this.isBlocking = keys["ArrowDown"] && !this.isAttacking && !this.isKicking;
+        if (!this.isBlocking) {
+          if (keys["ArrowLeft"] && this.x > 10) { this.x -= this.speed; this.facingRight = false; mv = true; }
+          if (keys["ArrowRight"] && this.x + this.w < WIDTH - 10) { this.x += this.speed; this.facingRight = true; mv = true; }
+          if (keys["ArrowUp"] && !this.isJumping) { this.velY = -16; this.isJumping = true; }
+        }
+      }
+    }
+    if (mv) this.walkCycle++;
+  }
+  updateAI(t, projList) {
+    // Wait calmly in stance until the player initiates combat
+    if (!combatEngaged) {
+      this.facingRight = t.centerX > this.centerX;
+      this.isBlocking = false;
+      return;
+    }
+    if (this.rootTimer > 0) return;
+    const d = t.centerX - this.centerX; this.facingRight = d > 0;
+    const agg = currentEnemyOverpowered ? 11 : (this.bossIdentity ? 16 : 28);
+    const desiredRange = this.wepInfo && this.wepInfo.type === "slingshot" ? 135 : this.wepRange - 8;
+    if (Math.abs(d) > desiredRange) {
+      this.isBlocking = false; this.x += d > 0 ? this.speed : -this.speed; this.walkCycle++;
+      if (Math.abs(d) > 160 && this.throwCooldown === 0 && Math.random() < (this.bossIdentity === "LYNX" ? 0.045 : 0.02)) {
+        this.throwOrGrapple(t, projList);
+      }
+    } else if (Math.floor(Math.random() * agg) === 0) {
+      this.isBlocking = false;
+      const roll = Math.random();
+      if (Math.abs(d) < 68 && roll < 0.18) this.throwOrGrapple(t, projList);
+      else if (Math.abs(d) < 82 && roll < 0.52) this.kick(t);
+      else this.attack(t, projList);
+    } else if (Math.floor(Math.random() * 38) === 0) {
+      this.isBlocking = true;
+    }
+    if (!this.isRobot && !this.isJumping && Math.floor(Math.random() * 115) === 0) { this.velY = -15; this.isJumping = true; }
+
+    if (this.magicEnergy >= 100 && Math.abs(d) > 95) {
+      this.magicEnergy = 0;
+      if (this.bossIdentity === "HERMIT") {
+        sfx.magic(); sfx.thunder();
+        const tx = t.centerX;
+        const pts = [];
+        let lx = tx, ly = 0;
+        while (ly < GROUND_Y) { pts.push([lx, ly]); lx += (Math.random() - 0.5) * 32; ly += 26; }
+        pts.push([tx, GROUND_Y]);
+        activeMagicEffects.push({ kind: "lightning", pts, life: 18, maxLife: 18, color: CYAN });
+        if (Math.abs(t.centerX - tx) < 90) t.takeDamage(this.magicDamage, "head");
+      } else if (this.bossIdentity === "TITAN") {
+        sfx.pullMagnet(); sfx.sawblade();
+        const pullDir = this.centerX > t.centerX ? 1 : -1;
+        t.x = Math.max(20, Math.min(WIDTH - t.w - 20, t.x + pullDir * 145));
+        activeMagicEffects.push({ kind: "magnetWave", x1: this.centerX, y1: this.centerY, x2: t.centerX, y2: t.centerY, life: 22, color: PURPLE });
+        const dir = this.facingRight ? 1 : -1;
+        activeMagicEffects.push({
+          kind: "sawblade", x: this.centerX + dir * 48, y: GROUND_Y - 22,
+          vx: dir * 9.5, radius: 25, angle: 0, life: 65, maxLife: 65, color: RED, hitIds: new Set(), fromEnemy: true
+        });
+      } else {
+        sfx.magic();
+        projList.push(new MagicProjectile(this.centerX, this.centerY, this.facingRight ? 1 : -1, this.magicDamage, RED, 12, 16, false));
+      }
+    }
+  }
+  applyPhysics() {
+    if (this.rootTimer > 0) this.rootTimer--;
+    this.velY += 0.85; this.y += this.velY;
+    if (this.bottom >= GROUND_Y) { this.y = GROUND_Y - this.h; this.isJumping = false; }
+    if (this.attackCooldown > 0) {
+      this.attackCooldown--;
+      if (this.attackCooldown < Math.floor(12 * this.cdMult)) {
+        this.isAttacking = false;
+        this.isKicking = false;
+      }
+    }
+    if (this.throwCooldown > 0) this.throwCooldown--;
+    if (this.hitFlash > 0) this.hitFlash--;
+  }
+  takeDamage(a, hitZone = "body") {
+    if (this.isPlayer) {
+      if (this.helmInfo && this.helmInfo.effect === "Absorb Damage" && Math.random() < 0.22) {
+        sfx.block(); spawnSpark(this.centerX, this.y + 15, GOLD); return;
+      }
+      if (this.helmInfo && this.helmInfo.effect === "Magic Recharge") {
+        this.magicEnergy = Math.min(100, this.magicEnergy + 22);
+      }
+      if (this.helmInfo && this.helmInfo.effect === "Recovery") {
+        this.hp = Math.min(this.maxHp, this.hp + 4);
+      }
+      if (this.armorInfo && this.armorInfo.effect === "Recovery") {
+        this.hp = Math.min(this.maxHp, this.hp + 4);
+      }
+    }
+    if (this.isBlocking) {
+      this.hp -= Math.max(2, Math.floor(a * this.blockReduce));
+      sfx.block(); spawnSpark(this.centerX, this.centerY, CYAN);
+    } else {
+      let finalDmg = a;
+      if (this.isPlayer) {
+        if (hitZone === "head") finalDmg = Math.max(3, Math.floor(a * (1.28 - (this.helmDef || 0.1))));
+        else finalDmg = Math.max(2, Math.floor(a * (1 - (this.bodyDef || 0.1))));
+      } else if (!this.isPlayer && dotTimers.enemyWeak > 0) {
+        finalDmg = Math.max(2, Math.floor(finalDmg * 0.45));
+      }
+      this.hp -= finalDmg; this.hitFlash = 6;
+      sfx.hit(comboCount); spawnSpark(this.centerX, this.centerY, RED);
+    }
+  }
+  kick(t) {
+    if (this.attackCooldown === 0 && !this.isBlocking) {
+      if (this.isPlayer) engageCombatFromPlayer();
+      const kInf = this.kickInfo || KICKS["Front Snap Kick"];
+      this.isAttacking = false;
+      this.isKicking = true;
+      this.kickStyle = kInf.style;
+      this.attackCooldown = Math.max(12, Math.floor(23 * this.cdMult));
+      if (this.isPlayer) {
+        registerMoveVariety(`kick_${gameData.equippedKick}`);
+        sfx.kick();
+      }
+      const kickReach = Math.floor(kInf.reach * this.scale);
+      const r = this.facingRight
+        ? { x: this.x + this.w - 6, y: this.y + 28, w: kickReach, h: 62 }
+        : { x: this.x - kickReach + 6, y: this.y + 28, w: kickReach, h: 62 };
+      if (rectsCollide(r, t)) {
+        const tierMult = this.isPlayer ? getCurrentStyleTier().mult : 1.0;
+        let dmg = Math.floor((this.isPlayer ? this.kickDamage : Math.max(10, Math.floor(this.damage * kInf.dmgMult))) * tierMult);
+        if (this.isPlayer) {
+          comboCount++; comboTimer = 90;
+          if (comboCount >= 3) dmg = Math.floor(dmg * (1 + Math.min(0.6, (comboCount - 2) * 0.12)));
+          if (gameData.equippedChar === "Shadow Lord") this.hp = Math.min(this.maxHp, this.hp + 8);
+        }
+        const pushDir = this.facingRight ? 1 : -1;
+        t.x = Math.max(10, Math.min(WIDTH - t.w - 10, t.x + pushDir * (t.isRobot ? kInf.push * 0.45 : kInf.push)));
+        const zone = (kInf.style === "high" || kInf.style === "axe" || kInf.style === "dragon") ? "head" : "body";
+        t.takeDamage(dmg, zone);
+        if (this.isPlayer && this.armorInfo && this.armorInfo.effect === "Jazz") dmg = Math.floor(dmg * 1.25);
+        spawnSpark(t.centerX, t.centerY + 12, kInf.color);
+        this.magicEnergy = Math.min(100, this.magicEnergy + 22);
+      }
+    }
+  }
+  punch(t) {
+    if (this.attackCooldown === 0 && !this.isBlocking) {
+      if (this.isPlayer) engageCombatFromPlayer();
+      const pInf = this.punchInfo || PUNCHES["Straight Punch"];
+      this.isKicking = false;
+      this.isAttacking = true;
+      this.punchStyle = pInf.style;
+      this.attackCooldown = Math.max(10, Math.floor(17 * this.cdMult));
+      if (this.isPlayer) {
+        registerMoveVariety(`punch_${gameData.equippedPunch}`);
+        if (pInf.style === "strongPunch" || pInf.style === "uppercut" || pInf.style === "elbow") sfx.heavyPunch();
+        else sfx.punch();
+      }
+      const reach = Math.floor(pInf.reach * this.scale);
+      const r = this.facingRight
+        ? { x: this.x + this.w - 8, y: this.y + 18, w: reach, h: 58 }
+        : { x: this.x - reach + 8, y: this.y + 18, w: reach, h: 58 };
+      if (rectsCollide(r, t)) {
+        const tierMult = this.isPlayer ? getCurrentStyleTier().mult : 1.0;
+        let dmg = Math.floor((this.isPlayer ? this.punchDamage : Math.max(8, Math.floor(this.damage * pInf.dmgMult))) * tierMult);
+        if (this.isPlayer) {
+          comboCount++; comboTimer = 90;
+          if (comboCount >= 3) dmg = Math.floor(dmg * (1 + Math.min(0.6, (comboCount - 2) * 0.12)));
+          if (gameData.equippedChar === "Shadow Lord") this.hp = Math.min(this.maxHp, this.hp + 7);
+        }
+        const dir = this.facingRight ? 1 : -1;
+        t.x = Math.max(10, Math.min(WIDTH - t.w - 10, t.x + dir * (t.isRobot ? pInf.push * 0.45 : pInf.push)));
+        const zone = pInf.style === "uppercut" || pInf.style === "spinPunch" ? "head" : "body";
+        t.takeDamage(dmg, zone);
+        spawnSpark(t.centerX, t.centerY - 6, pInf.color);
+        this.magicEnergy = Math.min(100, this.magicEnergy + 20);
+      }
+    }
+  }
+  attack(t, projList = null) {
+    if (this.attackCooldown === 0 && !this.isBlocking) {
+      if (this.isPlayer) engageCombatFromPlayer();
+      this.isKicking = false;
+      this.isAttacking = true;
+      this.punchStyle = "straight";
+      this.attackCooldown = Math.max(10, Math.floor(20 * this.cdMult));
+      const dir = this.facingRight ? 1 : -1;
+
+      if (this.isPlayer) {
+        registerMoveVariety(`wep_${gameData.equippedWeapon}`);
+      }
+
+      if (this.wepInfo && this.wepInfo.type === "slingshot" && projList) {
+        if (this.isPlayer) sfx.slingshot();
+        projList.push(new ThrowableProjectile(this.centerX + dir * 28, this.centerY - 12, dir, this.damage, { damage: this.damage, speed: 17, color: ORANGE, icon: "kunai", effect: this.wepInfo.effect }, this.isPlayer));
+        return;
+      }
+
+      if (this.wepInfo && this.wepInfo.type === "claws") sfx.clawSlash();
+      else if (this.wepInfo && this.wepInfo.type === "cleaver") sfx.titanCleaver();
+      else if (this.wepInfo && this.wepInfo.type === "club") sfx.clubHit();
+      else if (this.isPlayer) sfx.slash();
+
+      const reach = Math.min(132, this.wepRange);
+      const r = this.facingRight
+        ? { x: this.x + this.w - 10, y: this.y + 15, w: reach + 10, h: 60 }
+        : { x: this.x - reach, y: this.y + 15, w: reach + 10, h: 60 };
+      if (rectsCollide(r, t)) {
+        const tierMult = this.isPlayer ? getCurrentStyleTier().mult : 1.0;
+        let dmg = Math.floor(this.damage * tierMult);
+        if (this.isPlayer) {
+          comboCount++; comboTimer = 90;
+          if (comboCount >= 3) dmg = Math.floor(dmg * (1 + Math.min(0.6, (comboCount - 2) * 0.12)));
+          if (this.armorInfo && this.armorInfo.effect === "Jazz") dmg = Math.floor(dmg * 1.25);
+          const critChance = gameData.equippedChar === "Ronin Phantom" ? 2 : 4;
+          if ((gameData.equippedChar === "Shadow Ninja" || gameData.equippedChar === "Ronin Phantom") && Math.floor(Math.random() * critChance) === 0) dmg *= 2;
+          else if (gameData.equippedChar === "Shadow Lord") this.hp = Math.min(this.maxHp, this.hp + 10);
+        }
+        if (this.wepInfo && (this.wepInfo.type === "club" || this.wepInfo.type === "cleaver")) {
+          t.x = Math.max(10, Math.min(WIDTH - t.w - 10, t.x + dir * 32));
+        }
+        const zone = Math.random() < 0.25 ? "head" : "body";
+        t.takeDamage(dmg, zone);
+        if (this.isPlayer && this.wepInfo && this.wepInfo.effect) applyEquipmentEffect(t, this.wepInfo.effect, dmg);
+        this.magicEnergy = Math.min(100, this.magicEnergy + (this.isPlayer && gameData.equippedChar === "Shadow Novice" ? 30 : 25));
+      }
+    }
+  }
+  draw(lbl) {
+    if (lbl) drawText(lbl, this.centerX, this.bottom - 105 * this.scale - 18, 13, this.isPlayer ? GOLD : (!this.isPlayer && currentEnemyOverpowered ? RED : (this.bossIdentity ? RED : ORANGE)), "center");
+    const hCol = this.isPlayer ? (this.helmInfo ? this.helmInfo.color : null) : null;
+    const aCol = this.isPlayer ? (this.armorInfo ? this.armorInfo.color : null) : null;
+    drawFighterModel(this.centerX, this.bottom, this.scale, this.color, this.band, this.aura, this.wepInfo, this.facingRight, this.isAttacking, this.isBlocking, this.hitFlash, this.walkCycle, this.isKicking, this.kickStyle, this.appearanceTier, this.rootTimer > 0, this.isRobot, hCol, aCol, this.punchStyle, this.isThrowingPose, combatEngaged);
+  }
+}
+
+class MagicProjectile {
+  constructor(x, y, dir, dmg, col, spd, sz, isP) {
+    this.kind = "magic";
+    this.x = x - sz; this.y = y - sz; this.w = sz * 2; this.h = sz * 2;
+    this.speed = spd * dir; this.damage = dmg; this.color = col; this.size = sz; this.isPlayerMagic = isP;
+  }
+  update() { this.x += this.speed; }
+  draw() {
+    const cx = this.x + this.size, cy = this.y + this.size;
+    ctx.fillStyle = this.color; ctx.beginPath(); ctx.arc(cx, cy, this.size, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = WHITE; ctx.beginPath(); ctx.arc(cx, cy, Math.max(4, this.size / 2), 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+class ThrowableProjectile {
+  constructor(x, y, dir, dmg, info, isP) {
+    this.kind = "throw";
+    this.x = x - 12; this.y = y - 12; this.w = 24; this.h = 24;
+    this.speed = info.speed * dir; this.damage = dmg; this.info = info; this.isPlayerMagic = isP; this.spin = 0;
+  }
+  update() { this.x += this.speed; this.spin += 0.35; }
+  draw() { drawThrowableIcon(this.info.icon || "kunai", this.info.color || CYAN, this.x + 12, this.y + 12, 11); }
+}
+
+function triggerPlayerMagicStyle(targets) {
+  if (player.magicEnergy < 100) return;
+  engageCombatFromPlayer();
+  registerMoveVariety(`magic_${gameData.equippedMagic}`);
+  const m = player.magicInfo;
+  player.magicEnergy = 0;
+  const primaryTarget = targets[0] || enemy;
+  const targetX = primaryTarget ? primaryTarget.centerX : (player.centerX + (player.facingRight ? 220 : -220));
+
+  if (m.style === "lightning") {
+    sfx.magic(); sfx.thunder();
+    const pts = [];
+    let lx = targetX, ly = 0;
+    while (ly < GROUND_Y) { pts.push([lx, ly]); lx += (Math.random() - 0.5) * 34; ly += 26; }
+    pts.push([targetX, GROUND_Y]);
+    activeMagicEffects.push({ kind: "lightning", pts, life: 18, maxLife: 18, color: m.color });
+    targets.forEach(t => {
+      if (Math.abs(t.centerX - targetX) < 95) {
+        t.takeDamage(player.magicDamage, "head");
+        applyEquipmentEffect(t, m.effect, player.magicDamage);
+        spawnSpark(t.centerX, t.centerY, CYAN);
+      }
+    });
+  } else if (m.style === "roots") {
+    sfx.roots();
+    activeMagicEffects.push({ kind: "roots", x: targetX, y: GROUND_Y, life: 55, maxLife: 55, color: "#2ecc71" });
+    targets.forEach(t => {
+      if (Math.abs(t.centerX - targetX) < 105) {
+        t.rootTimer = 55;
+        t.takeDamage(player.magicDamage, "body");
+        applyEquipmentEffect(t, m.effect, player.magicDamage);
+        spawnSpark(t.centerX, GROUND_Y - 20, "#2ecc71");
+      }
+    });
+  } else if (m.style === "sawblade") {
+    sfx.sawblade();
+    const dir = player.facingRight ? 1 : -1;
+    activeMagicEffects.push({
+      kind: "sawblade", x: player.centerX + dir * 45, y: GROUND_Y - 22,
+      vx: dir * 9.5, radius: 24, angle: 0, life: 68, maxLife: 68, color: m.color, hitIds: new Set(), fromEnemy: false, effect: m.effect
+    });
+  } else if (m.style === "magnet") {
+    sfx.pullMagnet(); sfx.sawblade();
+    if (primaryTarget) {
+      const pullDir = player.centerX > primaryTarget.centerX ? 1 : -1;
+      primaryTarget.x = Math.max(20, Math.min(WIDTH - primaryTarget.w - 20, primaryTarget.x + pullDir * 145));
+      activeMagicEffects.push({ kind: "magnetWave", x1: player.centerX, y1: player.centerY, x2: primaryTarget.centerX, y2: primaryTarget.centerY, life: 22, color: PURPLE });
+    }
+    const dir = player.facingRight ? 1 : -1;
+    activeMagicEffects.push({
+      kind: "sawblade", x: player.centerX + dir * 45, y: GROUND_Y - 22,
+      vx: dir * 9.5, radius: 24, angle: 0, life: 68, maxLife: 68, color: PURPLE, hitIds: new Set(), fromEnemy: false, effect: m.effect
+    });
+  } else {
+    sfx.magic();
+    projectiles.push(new MagicProjectile(player.centerX, player.centerY, player.facingRight ? 1 : -1, player.magicDamage, m.color, m.speed, m.size, true));
+  }
+}
+
+function updateAndDrawMagicEffects(targets) {
+  for (let i = activeMagicEffects.length - 1; i >= 0; i--) {
+    const fx = activeMagicEffects[i];
+    fx.life--;
+
+    if (fx.kind === "magnetWave") {
+      ctx.save();
+      ctx.strokeStyle = fx.color || PURPLE; ctx.lineWidth = 4;
+      ctx.setLineDash([8, 6]);
+      ctx.beginPath(); ctx.moveTo(fx.x1, fx.y1); ctx.lineTo(fx.x2, fx.y2); ctx.stroke();
+      ctx.restore();
+    } else if (fx.kind === "lightning") {
+      ctx.save();
+      ctx.strokeStyle = fx.color; ctx.lineWidth = 4.5;
+      ctx.beginPath();
+      fx.pts.forEach(([px, py], idx) => { if (idx === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py); });
+      ctx.stroke();
+      ctx.strokeStyle = WHITE; ctx.lineWidth = 2; ctx.stroke();
+      ctx.restore();
+    } else if (fx.kind === "roots") {
+      const grow = Math.min(1, (fx.maxLife - fx.life) / 10);
+      ctx.save();
+      ctx.strokeStyle = "#1e8449"; ctx.lineWidth = 6; ctx.lineCap = "round";
+      [-45, -18, 12, 42].forEach((off, idx) => {
+        const bx = fx.x + off;
+        const topY = fx.y - (52 + (idx % 2) * 24) * grow;
+        ctx.beginPath();
+        ctx.moveTo(bx, fx.y + 4);
+        ctx.quadraticCurveTo(bx + (idx % 2 === 0 ? -16 : 16), fx.y - 25 * grow, bx, topY);
+        ctx.stroke();
+      });
+      ctx.restore();
+    } else if (fx.kind === "sawblade") {
+      fx.x += fx.vx;
+      fx.angle += 0.55;
+      if (fx.fromEnemy) {
+        if (!fx.hitIds.has("player") && Math.abs(player.centerX - fx.x) < fx.radius + 24 && Math.abs(player.bottom - fx.y) < 55) {
+          fx.hitIds.add("player");
+          player.takeDamage(enemy ? enemy.magicDamage : 36, "body");
+          spawnSpark(fx.x, fx.y, RED);
+        }
+      } else {
+        targets.forEach((t, tIdx) => {
+          if (!fx.hitIds.has(tIdx) && Math.abs(t.centerX - fx.x) < fx.radius + 26 && Math.abs(t.bottom - fx.y) < 55) {
+            fx.hitIds.add(tIdx);
+            t.takeDamage(player.magicDamage, "body");
+            if (fx.effect) applyEquipmentEffect(t, fx.effect, player.magicDamage);
+            spawnSpark(fx.x, fx.y, ORANGE);
+          }
+        });
+      }
+      ctx.save();
+      ctx.translate(fx.x, fx.y);
+      ctx.rotate(fx.angle);
+      ctx.fillStyle = "#4d5656"; ctx.strokeStyle = GOLD; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.arc(0, 0, fx.radius * 0.72, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = fx.color || ORANGE;
+      for (let s = 0; s < 8; s++) {
+        const a = (Math.PI * 2 * s) / 8;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a) * fx.radius * 0.7, Math.sin(a) * fx.radius * 0.7);
+        ctx.lineTo(Math.cos(a + 0.2) * fx.radius * 1.15, Math.sin(a + 0.2) * fx.radius * 1.15);
+        ctx.lineTo(Math.cos(a + 0.4) * fx.radius * 0.7, Math.sin(a + 0.4) * fx.radius * 0.7);
+        ctx.fill();
+      }
+      ctx.restore();
+      if (fx.x < -40 || fx.x > WIDTH + 40) fx.life = 0;
+    }
+
+    if (fx.life <= 0) activeMagicEffects.splice(i, 1);
+  }
+}
+
+function startStoryBattle() {
+  const lk = getNodeLockInfo(getCurrentAct(), gameData.actSelected[gameData.selectedActId] || 0);
+  if (lk.locked) {
+    lastLevelUpSummary = lk.reason;
+    sfx.block();
+    return;
+  }
+  saveGameProgress();
+  battleMode = "MISSION";
+  screenState = "BATTLE";
+  fightPaused = true;
+  combatEngaged = false;
+  crowdExcitement = 0;
+  styleScore = 0; moveVarietySet.clear(); lastMoveSignature = "";
+  dotTimers = { playerBleed: 0, playerPoison: 0, enemyBleed: 0, enemyPoison: 0, enemyWeak: 0 };
+  player.x = 290; player.y = GROUND_Y - 105;
+  player.resetStats();
+  enemy = new Fighter(600, GROUND_Y - 105, false);
+  enemy2 = null; midEnemySpawned = false;
+  projectiles = []; activeMagicEffects = [];
+  if (currentEnemyOverpowered) {
+    bannerMsg = "WARNING: GUARD EXP / GEAR INCOMPLETE! GUARD IS EXTREME HARD!";
+    bannerTimer = 85;
+  }
+  syncMusic(false);
+}
+
+let player = new Fighter(290, GROUND_Y - 105, true);
+let enemy = new Fighter(600, GROUND_Y - 105, false);
+let enemy2 = null;
+let projectiles = [];
+let previewWeapon = gameData.equippedWeapon, previewChar = gameData.equippedChar, previewMagic = gameData.equippedMagic;
+let previewThrowable = gameData.equippedThrowable;
+let bannerMsg = "", bannerTimer = 0, p1Wins = 0, p2Wins = 0;
+let mousePressed = false;
+const activeMouseButtons = new Set();
+const keys = {}, mousePos = { x: 0, y: 0 };
+const startBtn = { x: WIDTH / 2 - 135, y: HEIGHT - 70, w: 270, h: 52 };
+const newGameBtn = { x: WIDTH - 170, y: HEIGHT - 52, w: 150, h: 34 };
+const gearBtn = { x: WIDTH / 2 - 196, y: 15, w: 46, h: 48 };
+const mapTopBtn = { x: WIDTH / 2 - 144, y: 15, w: 54, h: 48 };
+const pauseBtn = { x: WIDTH / 2 - 84, y: 15, w: 46, h: 48 };
+const soundBtn = { x: WIDTH / 2 - 32, y: 15, w: 48, h: 48 };
+const weatherBtn = { x: WIDTH / 2 + 22, y: 15, w: 94, h: 48 };
+const bgNextBtn = { x: WIDTH / 2 + 122, y: 15, w: 66, h: 48 };
+const potionBtn = { x: 20, y: 112, w: 116, h: 30 };
+const throwBtn = { x: 142, y: 112, w: 116, h: 30 };
+const punchBtn = { x: 264, y: 112, w: 108, h: 30 };
+const kickBtn = { x: 378, y: 112, w: 106, h: 30 };
+const readyFightBtn = { x: WIDTH / 2 - 150, y: HEIGHT / 2 - 35, w: 300, h: 65 };
+const mouseBtns = [
+  { key: "left", rect: { x: 12, y: HEIGHT - 60, w: 62, h: 46 }, label: "< LEFT", col: WHITE },
+  { key: "right", rect: { x: 80, y: HEIGHT - 60, w: 66, h: 46 }, label: "RIGHT >", col: WHITE },
+  { key: "jump", rect: { x: 152, y: HEIGHT - 60, w: 62, h: 46 }, label: "^ JUMP", col: GREEN },
+  { key: "block", rect: { x: WIDTH - 375, y: HEIGHT - 60, w: 66, h: 46 }, label: "SHIELD", col: CYAN },
+  { key: "punch", rect: { x: WIDTH - 303, y: HEIGHT - 60, w: 66, h: 46 }, label: "PUNCH", col: ORANGE },
+  { key: "kick", rect: { x: WIDTH - 231, y: HEIGHT - 60, w: 64, h: 46 }, label: "KICK", col: GOLD },
+  { key: "attack", rect: { x: WIDTH - 161, y: HEIGHT - 60, w: 72, h: 46 }, label: "HIT", col: RED },
+  { key: "magic", rect: { x: WIDTH - 83, y: HEIGHT - 60, w: 68, h: 46 }, label: "MAGIC", col: BLUE }
+];
+
+const mapMenuBtn = { x: 18, y: 54, w: 118, h: 34 };
+const mapFightBtn = { x: 665, y: 444, w: 222, h: 48 };
+
+const pvpMusicBtn = { x: 270, y: 204, w: 340, h: 38 };
+const hostRoomBtn = { x: 270, y: 262, w: 185, h: 40 };
+const joinRoomBtn = { x: 465, y: 262, w: 185, h: 40 };
+const disconnectRoomBtn = { x: 660, y: 262, w: 175, h: 40 };
+const startOnlineFightBtn = { x: 270, y: 374, w: 340, h: 44 };
+const startOfflineFightBtn = { x: 622, y: 374, w: 230, h: 44 };
+
+function triggerCombatAction(action) {
+  const targets = getActiveEnemies();
+  const primaryTarget = targets[0] || enemy;
+  if (netState.role === "CLIENT" && battleMode === "PVP") {
+    if (["attack", "kick", "punch", "throwWep", "magic", "potion"].includes(action)) {
+      sendNetData({ type: "CLIENT_INPUT", [action]: true });
+    }
+    return;
+  }
+  if (action === "attack") targets.forEach(t => player.attack(t, projectiles));
+  else if (action === "kick") targets.forEach(t => player.kick(t));
+  else if (action === "punch") targets.forEach(t => player.punch(t));
+  else if (action === "throwWep") player.throwOrGrapple(primaryTarget, projectiles);
+  else if (action === "magic") triggerPlayerMagicStyle(targets);
+  else if (action === "potion") player.usePotion();
+}
+
+function sendNetData(payload) {
+  if (netState.conn && netState.conn.open) {
+    try { netState.conn.send(payload); } catch (_) {}
+  }
+}
+
+function attachConnectionListeners(conn) {
+  netState.conn = conn;
+  conn.on("open", () => {
+    netState.status = netState.role === "HOST" ? `Connected! Code: ${netState.roomCode}` : `Connected to Host (${netState.roomCode})`;
+    bannerMsg = "FRIEND CONNECTED ONLINE!"; bannerTimer = 80;
+    if (netState.role === "HOST") {
+      sendNetData({ type: "HELLO", p1Char: gameData.equippedChar, p1Weapon: gameData.equippedWeapon, p2Char: gameData.p2Char, p2Weapon: gameData.p2Weapon, pvpMusicPreset, bgIdx: currentBgIdx, weatherIndex });
+    } else {
+      sendNetData({ type: "CLIENT_LOADOUT", charName: gameData.equippedChar, weaponName: gameData.equippedWeapon });
+    }
+  });
+  conn.on("data", msg => {
+    if (!msg || !msg.type) return;
+    if (msg.type === "HELLO" && netState.role === "CLIENT") {
+      gameData.p2Char = msg.p1Char || gameData.p2Char; gameData.p2Weapon = msg.p1Weapon || gameData.p2Weapon;
+      if (msg.pvpMusicPreset) { pvpMusicPreset = msg.pvpMusicPreset; syncMusic(true); }
+      if (typeof msg.bgIdx === "number") currentBgIdx = msg.bgIdx;
+      if (typeof msg.weatherIndex === "number") weatherIndex = msg.weatherIndex;
+      sendNetData({ type: "CLIENT_LOADOUT", charName: gameData.equippedChar, weaponName: gameData.equippedWeapon });
+    } else if (msg.type === "CLIENT_LOADOUT" && netState.role === "HOST") {
+      gameData.p2Char = msg.charName || gameData.p2Char; gameData.p2Weapon = msg.weaponName || gameData.p2Weapon;
+      enemy = new Fighter(600, GROUND_Y - 105, false, true);
+    } else if (msg.type === "CLIENT_INPUT" && netState.role === "HOST") {
+      netState.remoteInput = msg.input || { left: false, right: false, jump: false, block: false };
+      if (msg.attack) enemy.attack(player, projectiles);
+      if (msg.kick) enemy.kick(player);
+      if (msg.punch) enemy.punch(player);
+      if (msg.throwWep) enemy.throwOrGrapple(player, projectiles);
+      if (msg.magic && enemy.magicEnergy >= 100) {
+        const m = enemy.magicInfo; sfx.magic();
+        projectiles.push(new MagicProjectile(enemy.centerX, enemy.centerY, enemy.facingRight ? 1 : -1, enemy.magicDamage, m.color, m.speed, m.size, false));
+        enemy.magicEnergy = 0;
+      }
+      if (msg.potion) enemy.usePotion();
+    } else if (msg.type === "START_PVP") {
+      battleMode = "PVP"; p1Wins = 0; p2Wins = 0; enemy2 = null; midEnemySpawned = false;
+      combatEngaged = false; crowdExcitement = 0;
+      if (msg.pvpMusicPreset) pvpMusicPreset = msg.pvpMusicPreset;
+      if (typeof msg.bgIdx === "number") currentBgIdx = msg.bgIdx;
+      if (typeof msg.weatherIndex === "number") weatherIndex = msg.weatherIndex;
+      screenState = "BATTLE"; fightPaused = false;
+      player = new Fighter(290, GROUND_Y - 105, true); enemy = new Fighter(600, GROUND_Y - 105, false, true);
+      projectiles = []; activeMagicEffects = [];
+      bannerMsg = "ATTACK TO ENGAGE ENEMY!"; bannerTimer = 65; syncMusic(true);
+    } else if (msg.type === "STATE_SYNC" && netState.role === "CLIENT") {
+      if (typeof msg.bgIdx === "number") currentBgIdx = msg.bgIdx;
+      if (typeof msg.weatherIndex === "number") weatherIndex = msg.weatherIndex;
+      if (typeof msg.combatEngaged === "boolean") combatEngaged = msg.combatEngaged;
+      if (msg.p1) {
+        enemy.x = msg.p1.x; enemy.y = msg.p1.y; enemy.hp = msg.p1.hp; enemy.maxHp = msg.p1.maxHp;
+        enemy.magicEnergy = msg.p1.magicEnergy; enemy.facingRight = msg.p1.facingRight;
+        enemy.isAttacking = msg.p1.isAttacking; enemy.isKicking = !!msg.p1.isKicking; enemy.isBlocking = msg.p1.isBlocking; enemy.walkCycle = msg.p1.walkCycle;
+      }
+      if (msg.p2) {
+        player.x = msg.p2.x; player.y = msg.p2.y; player.hp = msg.p2.hp; player.maxHp = msg.p2.maxHp;
+        player.magicEnergy = msg.p2.magicEnergy; player.facingRight = msg.p2.facingRight;
+        player.isAttacking = msg.p2.isAttacking; player.isKicking = !!msg.p2.isKicking; player.isBlocking = msg.p2.isBlocking; player.walkCycle = msg.p2.walkCycle;
+      }
+      if (typeof msg.p1Wins === "number") p2Wins = msg.p1Wins;
+      if (typeof msg.p2Wins === "number") p1Wins = msg.p2Wins;
+      if (msg.bannerMsg && msg.bannerTimer > 0) { bannerMsg = msg.bannerMsg; bannerTimer = msg.bannerTimer; }
+    }
+  });
+  conn.on("close", () => { netState.status = "Disconnected"; netState.conn = null; });
+  conn.on("error", () => { netState.status = "Connection Error"; });
+}
+
+function disconnectMultiplayer() {
+  try { if (netState.conn) netState.conn.close(); } catch (_) {}
+  try { if (netState.peer) netState.peer.destroy(); } catch (_) {}
+  netState.peer = null; netState.conn = null; netState.role = "NONE"; netState.roomCode = ""; netState.status = "Offline";
+}
+
+function hostOnlineRoom() {
+  if (typeof Peer === "undefined") { netState.status = "PeerJS not loaded"; return; }
+  disconnectMultiplayer();
+  const code = "SF" + Math.floor(1000 + Math.random() * 9000);
+  netState.role = "HOST"; netState.roomCode = code; netState.status = "Creating Room...";
+  const peer = new Peer(code); netState.peer = peer;
+  peer.on("open", id => { netState.status = `Room Ready: ${id} (Waiting...)`; });
+  peer.on("connection", conn => attachConnectionListeners(conn));
+  peer.on("error", err => { netState.status = `Host Error: ${err.type || "failed"}`; });
+}
+
+function joinOnlineRoom(rawCode) {
+  if (typeof Peer === "undefined") { netState.status = "PeerJS not loaded"; return; }
+  const targetCode = (rawCode || "").trim().toUpperCase();
+  if (!targetCode) { netState.status = "Enter Room Code first!"; return; }
+  disconnectMultiplayer();
+  netState.role = "CLIENT"; netState.roomCode = targetCode; netState.status = `Connecting to ${targetCode}...`;
+  const peer = new Peer(); netState.peer = peer;
+  peer.on("open", () => { attachConnectionListeners(peer.connect(targetCode, { reliable: true })); });
+  peer.on("error", err => { netState.status = `Join Error: ${err.type || "not found"}`; });
+}
+
+function updateRoomInputVisibility() {
+  const show = screenState === "SETTINGS" && settingsTab === "PVP" && netState.role !== "HOST";
+  if (!show) { roomInputEl.style.display = "none"; return; }
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = rect.width / WIDTH, scaleY = rect.height / HEIGHT;
+  roomInputEl.style.display = "block";
+  roomInputEl.style.left = `${rect.left + 270 * scaleX}px`;
+  roomInputEl.style.top = `${rect.top + 318 * scaleY}px`;
+  roomInputEl.style.width = `${220 * scaleX}px`;
+  roomInputEl.style.height = `${36 * scaleY}px`;
+}
+
+function drawButton(r, txt, bCol = WHITE, tCol = WHITE, iconSpec = null) {
+  const h = pointInRect(mousePos.x, mousePos.y, r);
+  fillRoundRect(r.x, r.y, r.w, r.h, 8, h ? HOVER_BG : CARD_BG, bCol, 2);
+  let tx = r.x + 12;
+  if (iconSpec) {
+    if (iconSpec[2] === "throw") drawThrowableIcon(iconSpec[0], iconSpec[1], r.x + 24, r.y + r.h / 2, 11);
+    else if (iconSpec[2] === "kick") drawKickIcon(iconSpec[1], r.x + 24, r.y + r.h / 2, 11);
+    else if (iconSpec[2] === "punch") drawPunchIcon(iconSpec[1], r.x + 24, r.y + r.h / 2, 11);
+    else if (iconSpec[2] === "helmet") drawHelmetIcon(iconSpec[0], iconSpec[1], r.x + 24, r.y + r.h / 2, 11);
+    else if (iconSpec[2] === "armor") drawArmorIcon(iconSpec[0], iconSpec[1], r.x + 24, r.y + r.h / 2, 11);
+    else if (iconSpec[2] === "key") drawKeybindIcon(iconSpec[1], r.x + 24, r.y + r.h / 2, 10);
+    else if (iconSpec[2] === "mouse") drawMouseIcon(iconSpec[1], r.x + 24, r.y + r.h / 2, 10);
+    else drawMagicIcon(iconSpec[0], iconSpec[1], r.x + 24, r.y + r.h / 2, 11);
+    tx = r.x + 44;
+  }
+  drawText(txt, tx, r.y + r.h / 2, 11, tCol, "left");
+}
+
+function drawTabIcon(t, cx, cy, col) {
+  ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = 3;
+  if (t === "MISSIONS") { ctx.beginPath(); ctx.moveTo(cx - 8, cy - 8); ctx.lineTo(cx + 8, cy + 8); ctx.moveTo(cx + 8, cy - 8); ctx.lineTo(cx - 8, cy + 8); ctx.stroke(); }
+  else if (t === "PVP") { ctx.beginPath(); ctx.arc(cx - 5, cy - 3, 3.8, 0, Math.PI * 2); ctx.fill(); ctx.fillStyle = CYAN; ctx.beginPath(); ctx.arc(cx + 5, cy - 3, 3.8, 0, Math.PI * 2); ctx.fill(); }
+  else if (t === "TRAINING") { ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(cx, cy, 9, 0, Math.PI * 2); ctx.stroke(); ctx.fillStyle = RED; ctx.beginPath(); ctx.arc(cx, cy, 4.5, 0, Math.PI * 2); ctx.fill(); }
+  else if (t === "WEAPONS") { ctx.strokeStyle = GOLD; ctx.lineWidth = 3.5; ctx.beginPath(); ctx.moveTo(cx - 9, cy + 9); ctx.lineTo(cx + 9, cy - 9); ctx.stroke(); }
+  else if (t === "ARMOR") { drawArmorIcon("shadow", col, cx, cy, 9); }
+  else if (t === "STYLES") { ctx.strokeStyle = CYAN; ctx.lineWidth = 2.4; ctx.strokeRect(cx - 7, cy - 7, 14, 14); }
+  else if (t === "KICKS") { drawKickIcon(col, cx, cy, 10); }
+  else if (t === "CHARACTERS") { ctx.beginPath(); ctx.arc(cx, cy, 8, 0, Math.PI * 2); ctx.fill(); }
+  else if (t === "MAGIC") { ctx.fillStyle = PURPLE; ctx.beginPath(); ctx.moveTo(cx, cy - 9); ctx.lineTo(cx + 7, cy + 4); ctx.lineTo(cx - 7, cy + 4); ctx.closePath(); ctx.fill(); }
+  else if (t === "CONTROLS") { drawKeybindIcon(col, cx, cy, 10); }
+}
+
+function getActiveEnemies() {
+  const arr = [];
+  if (enemy && enemy.hp > 0) arr.push(enemy);
+  if (enemy2 && enemy2.hp > 0) arr.push(enemy2);
+  return arr;
+}
+
+function drawParchmentWorldMap() {
+  syncLevelUnlocks(false);
+  ctx.fillStyle = "#d9c39e"; ctx.fillRect(0, 0, WIDTH, HEIGHT);
+  const grad = ctx.createRadialGradient(340, 260, 60, 340, 260, 520);
+  grad.addColorStop(0, "rgba(255, 244, 218, 0.45)");
+  grad.addColorStop(1, "rgba(120, 88, 52, 0.38)");
+  ctx.fillStyle = grad; ctx.fillRect(0, 0, WIDTH, HEIGHT);
+
+  ctx.fillStyle = "#261710"; ctx.fillRect(0, 0, WIDTH, 44);
+  ctx.strokeStyle = "#b88a44"; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(0, 44); ctx.lineTo(WIDTH, 44); ctx.stroke();
+
+  const curAct = getCurrentAct();
+  const actGExp = gameData.guardExp[curAct.id] || 0;
+
+  drawText(`LVL ${gameData.level}`, 20, 22, 15, GOLD);
+  fillRoundRect(78, 15, 86, 14, 6, "#3b261b", "#8a6230", 1.5);
+  fillRoundRect(80, 17, Math.max(4, (gameData.xp / 100) * 82), 10, 4, ORANGE);
+
+  drawText(`G-EXP: ${actGExp}`, 176, 22, 14, GREEN);
+  drawText(`COINS: ${gameData.coins}`, 266, 22, 14, GOLD);
+  drawText(`WEP: ${gameData.equippedWeapon}`, 386, 22, 12.5, CYAN);
+  drawText(`MAG: ${gameData.equippedMagic}`, 580, 22, 12.5, WHITE);
+
+  ctx.fillStyle = "rgba(110, 86, 58, 0.25)";
+  ctx.beginPath();
+  ctx.moveTo(0, 210); ctx.lineTo(95, 120); ctx.lineTo(205, 195);
+  ctx.lineTo(340, 95); ctx.lineTo(485, 185); ctx.lineTo(615, 85); ctx.lineTo(648, 140);
+  ctx.lineTo(648, 240); ctx.lineTo(0, 240); ctx.closePath(); ctx.fill();
+
+  ctx.strokeStyle = "rgba(74, 98, 114, 0.45)"; ctx.lineWidth = 12;
+  ctx.beginPath();
+  ctx.moveTo(240, 490); ctx.quadraticCurveTo(320, 370, 290, 300);
+  ctx.quadraticCurveTo(260, 230, 360, 175); ctx.stroke();
+
+  ctx.strokeStyle = "rgba(128, 32, 185, 0.35)"; ctx.lineWidth = 14;
+  ctx.beginPath();
+  ctx.moveTo(575, 44); ctx.quadraticCurveTo(610, 220, 565, 365); ctx.quadraticCurveTo(545, 430, 570, 500);
+  ctx.stroke();
+  drawText("THE VOID", 545, 445, 12, "#4a1b6d", "center");
+
+  STORY_ACTS.forEach((act, idx) => {
+    const unlocked = gameData.unlockedActs.includes(act.id);
+    const sel = gameData.selectedActId === act.id;
+    const bx = 152 + idx * 145, by = 52, bw = 136, bh = 32;
+    fillRoundRect(bx, by, bw, bh, 7, sel ? "#3b2312" : (unlocked ? "#cbb082" : "#9c9285"), sel ? GOLD : "#5c3b1e", 2);
+    drawText(`${act.actLabel}${unlocked ? "" : " [LOCK]"}`, bx + bw / 2, by + bh / 2, 12.5, sel ? GOLD : (unlocked ? "#24150b" : "#555"), "center");
+  });
+
+  const prog = gameData.actProgress[curAct.id] || 0;
+  const selNode = Math.min(4, gameData.actSelected[curAct.id] || 0);
+  const bossNode = curAct.nodes[4];
+
+  ctx.save();
+  ctx.strokeStyle = "#4a3219"; ctx.lineWidth = 3; ctx.setLineDash([6, 6]);
+  curAct.nodes.forEach(nd => {
+    if (!nd.isBossNode) {
+      ctx.beginPath();
+      ctx.moveTo(nd.x, nd.y);
+      ctx.lineTo(bossNode.x, bossNode.y);
+      ctx.stroke();
+    }
+  });
+  ctx.restore();
+
+  curAct.nodes.forEach((nd, idx) => {
+    const isBoss = !!nd.isBossNode;
+    const isSelected = selNode === idx;
+    const isCleared = prog > idx;
+    const nodeSpec = getCurrentStageEnemySpec(curAct.id, idx);
+    const lkInfo = getNodeLockInfo(curAct, idx);
+    const gate = { ready: !lkInfo.locked };
+    const r = isBoss ? 29 : 21;
+    const isHovered = Math.hypot(mousePos.x - nd.x, mousePos.y - nd.y) <= r + 8;
+
+    if (isSelected || isHovered) {
+      ctx.fillStyle = !gate.ready ? "rgba(220, 40, 40, 0.34)" : (isBoss ? "rgba(220, 40, 40, 0.25)" : "rgba(255, 195, 25, 0.35)");
+      ctx.beginPath(); ctx.arc(nd.x, nd.y, r + 8, 0, Math.PI * 2); ctx.fill();
+    }
+
+    ctx.fillStyle = !gate.ready ? "#42141a" : (isCleared ? "#234228" : (isSelected ? "#2b1c12" : "#3a3129"));
+    ctx.strokeStyle = !gate.ready ? RED : (isSelected ? GOLD : (isBoss ? RED : nd.col));
+    ctx.lineWidth = isSelected ? 3.5 : 2.3;
+    ctx.beginPath(); ctx.arc(nd.x, nd.y, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+
+    if (!gate.ready) {
+      drawText(lkInfo.seqLocked ? "LOCK" : "EXP", nd.x, nd.y, 9.5, "#ff7675", "center");
+    } else if (isBoss) {
+      fillRoundRect(nd.x - 9, nd.y - 9, 18, 16, 4, RED, GOLD, 1.5);
+      ctx.fillStyle = GOLD; ctx.fillRect(nd.x - 4, nd.y - 3, 8, 4);
+    } else if (nd.icon === "factory") {
+      ctx.fillStyle = nd.col;
+      ctx.fillRect(nd.x - 7, nd.y - 2, 14, 9);
+      ctx.fillRect(nd.x - 5, nd.y - 8, 4, 7); ctx.fillRect(nd.x + 2, nd.y - 8, 4, 7);
+    } else if (nd.icon === "ship") {
+      ctx.fillStyle = nd.col;
+      ctx.beginPath(); ctx.ellipse(nd.x, nd.y, 11, 5.5, -0.25, 0, Math.PI * 2); ctx.fill();
+    } else if (nd.icon === "incubator") {
+      ctx.strokeStyle = nd.col; ctx.lineWidth = 2.4;
+      ctx.beginPath(); ctx.arc(nd.x, nd.y, 8, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = GOLD; ctx.beginPath(); ctx.arc(nd.x, nd.y, 3.5, 0, Math.PI * 2); ctx.fill();
+    } else if (nd.icon === "grove") {
+      ctx.fillStyle = nd.col;
+      ctx.fillRect(nd.x - 7, nd.y - 7, 4.5, 14); ctx.fillRect(nd.x + 2.5, nd.y - 9, 4.5, 16);
+    } else {
+      ctx.strokeStyle = nd.col; ctx.lineWidth = 2.3;
+      ctx.beginPath(); ctx.moveTo(nd.x - 7, nd.y + 7); ctx.lineTo(nd.x + 7, nd.y - 7); ctx.stroke();
+    }
+
+    drawText(nd.label, nd.x, nd.y + r + 11, isBoss ? 12 : 10, "#24150b", "center");
+    const statusSub = lkInfo.seqLocked ? "CLEAR PREVIOUS" : !gate.ready ? `REQ ${nodeSpec.reqExp} EXP` : (isCleared ? "FARM EXP" : (isSelected ? "SELECTED" : nd.sub));
+    drawText(statusSub, nd.x, nd.y + r + 22, 9, !gate.ready ? "#8f1111" : "#4a3018", "center");
+  });
+
+  fillRoundRect(mapMenuBtn.x, mapMenuBtn.y, mapMenuBtn.w, mapMenuBtn.h, 8, pointInRect(mousePos.x, mousePos.y, mapMenuBtn) ? "#4a2c18" : "#2e1a0e", GOLD, 2);
+  drawText("MENU / GEAR", mapMenuBtn.x + mapMenuBtn.w / 2, mapMenuBtn.y + mapMenuBtn.h / 2, 12, GOLD, "center");
+
+  const panelX = 648, panelY = 44, panelW = WIDTH - panelX, panelH = HEIGHT - panelY;
+  ctx.fillStyle = "#cbb082"; ctx.fillRect(panelX, panelY, panelW, panelH);
+  ctx.strokeStyle = "#5c3b1e"; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(panelX, panelY); ctx.lineTo(panelX, HEIGHT); ctx.stroke();
+
+  const enemySpec = getCurrentStageEnemySpec(curAct.id);
+  const curLock = getNodeLockInfo(curAct, selNode);
+  const curGate = { ...getStageGateStatus(enemySpec), ready: !curLock.locked };
+
+  drawText(`${curAct.actLabel}: ${curAct.title}`, panelX + panelW / 2, 66, 15, "#24150b", "center");
+  fillRoundRect(panelX + 18, 82, panelW - 36, 134, 10, "#211924", !curGate.ready ? RED : (enemySpec.isBoss ? RED : GOLD), 2);
+  drawFighterModel(
+    panelX + panelW / 2, 204,
+    Math.min(0.96, enemySpec.scale * 0.8),
+    enemySpec.col, !curGate.ready ? RED : enemySpec.band, !curGate.ready ? RED : (enemySpec.aura || enemySpec.band),
+    WEAPONS[enemySpec.wep] || WEAPONS["Ninja Sword"],
+    false, false, false, 0, 0, false, "snap", enemySpec.tier, false, !!enemySpec.isRobot
+  );
+
+  drawText(enemySpec.name, panelX + panelW / 2, 232, 16.5, !curGate.ready ? "#8f1111" : "#24150b", "center");
+  drawText(enemySpec.title, panelX + panelW / 2, 250, 10.5, "#4a3018", "center");
+
+  drawText(`Guard EXP: ${curGate.curExp} / ${curGate.reqExp} (+${enemySpec.expGain} win)`, panelX + panelW / 2, 270, 11.5, curGate.expMet ? "#145a32" : "#8f1111", "center");
+
+  const reqLine1 = `Req Wep: ${enemySpec.reqWeapon || "None"} ${curGate.wepMet ? "[OK]" : "[LOCK]"}`;
+  const reqLine2 = `Req Helm: ${enemySpec.reqHelm || "None"} ${curGate.helmMet ? "[OK]" : "[LOCK]"} | Mag: ${enemySpec.reqMagic || "None"} ${curGate.magicMet ? "[OK]" : "[LOCK]"}`;
+  drawText(reqLine1, panelX + panelW / 2, 290, 10.5, curGate.wepMet ? "#145a32" : "#8f1111", "center");
+  drawText(reqLine2, panelX + panelW / 2, 307, 9.5, (curGate.helmMet && curGate.magicMet) ? "#145a32" : "#8f1111", "center");
+
+  for (let s = 0; s < 5; s++) {
+    const bx = panelX + 34 + s * 42, by = 324;
+    const done = prog > s;
+    const current = prog === s;
+    fillRoundRect(bx, by, 34, 20, 4, done ? GREEN : (current ? (!curGate.ready ? RED : ORANGE) : "#6b5842"), s === 4 ? RED : "#2b1c12", 2);
+    drawText(s === 4 ? "BOSS" : `G${s + 1}`, bx + 17, by + 10, 9.5, WHITE, "center");
+  }
+
+  drawText(`HP: ${enemySpec.hp} | DMG: ${enemySpec.dmg}`, panelX + panelW / 2, 360, 11, "#24150b", "center");
+
+  if (lastLevelUpSummary) {
+    drawText(lastLevelUpSummary, panelX + panelW / 2, 384, 9.5, curGate.ready ? "#145a32" : "#8f1111", "center");
+  } else {
+    drawText(curGate.ready ? "Ready! Click FIGHT to battle." : curLock.reason, panelX + panelW / 2, 384, 9.5, curGate.ready ? "#24150b" : "#8f1111", "center");
+  }
+
+  const hoverFight = pointInRect(mousePos.x, mousePos.y, mapFightBtn);
+  fillRoundRect(mapFightBtn.x, mapFightBtn.y, mapFightBtn.w, mapFightBtn.h, 10, curGate.ready ? (hoverFight ? "#d97706" : "#f59e0b") : "#5a4a3a", "#3d220a", 3);
+  drawText(curGate.ready ? "FIGHT!" : "LOCKED", mapFightBtn.x + mapFightBtn.w / 2, mapFightBtn.y + mapFightBtn.h / 2, 18, curGate.ready ? "#1f1205" : "#b0a28f", "center");
+}
+
+const MENU_TABS = ["MISSIONS", "PVP", "TRAINING", "WEAPONS", "ARMOR", "STYLES", "KICKS", "CHARACTERS", "MAGIC", "CONTROLS"];
+
+window.addEventListener("keydown", e => {
+  if (document.activeElement === roomInputEl) return;
+  initAudio();
+
+  if (listeningAction && listeningDevice === "KEY") {
+    e.preventDefault();
+    if (e.code !== "Escape") {
+      gameData.keybinds[listeningAction] = e.code;
+      saveGameProgress();
+      sfx.slash();
+    }
+    listeningAction = null;
+    listeningDevice = null;
+    return;
+  }
+
+  if (listeningAction && listeningDevice === "MOUSE" && e.code === "Escape") {
+    e.preventDefault();
+    listeningAction = null;
+    listeningDevice = null;
+    return;
+  }
+
+  keys[e.code] = true;
+  const kb = gameData.keybinds;
+
+  if (screenState === "MAP" && e.code === kb.attack) {
+    startStoryBattle();
+    return;
+  }
+
+  if (screenState === "BATTLE") {
+    if (fightPaused && e.code === kb.attack) {
+      fightPaused = false; combatEngaged = false;
+      bannerMsg = currentEnemyOverpowered ? "EXTREME GUARD! ATTACK TO ENGAGE!" : "ATTACK TO START FIGHT!";
+      bannerTimer = 60; startShadowBgm();
+    } else if (!fightPaused) {
+      if (netState.role === "CLIENT" && battleMode === "PVP") {
+        if (e.code === kb.attack) sendNetData({ type: "CLIENT_INPUT", attack: true });
+        if (e.code === kb.kick) sendNetData({ type: "CLIENT_INPUT", kick: true });
+        if (e.code === "KeyJ") sendNetData({ type: "CLIENT_INPUT", punch: true });
+        if (e.code === kb.throwWep) sendNetData({ type: "CLIENT_INPUT", throwWep: true });
+        if (e.code === kb.magic) sendNetData({ type: "CLIENT_INPUT", magic: true });
+        if (e.code === kb.potion) sendNetData({ type: "CLIENT_INPUT", potion: true });
+      } else {
+        const targets = getActiveEnemies();
+        const primaryTarget = targets[0] || enemy;
+        if (e.code === kb.attack) targets.forEach(t => player.attack(t, projectiles));
+        if (e.code === kb.kick) targets.forEach(t => player.kick(t));
+        if (e.code === "KeyJ") targets.forEach(t => player.punch(t));
+        if (e.code === kb.throwWep) player.throwOrGrapple(primaryTarget, projectiles);
+        if (e.code === kb.magic) triggerPlayerMagicStyle(targets);
+        if (e.code === kb.potion) player.usePotion();
+        if (battleMode === "PVP" && netState.role === "NONE") {
+          if (e.code === "Enter") { engageCombatFromPlayer(); enemy.attack(player, projectiles); }
+          if (e.code === "Slash") { engageCombatFromPlayer(); enemy.kick(player); }
+          if (e.code === "ShiftRight" && enemy.magicEnergy >= 100) {
+            engageCombatFromPlayer();
+            const m = enemy.magicInfo; sfx.magic();
+            projectiles.push(new MagicProjectile(enemy.centerX, enemy.centerY, enemy.facingRight ? 1 : -1, enemy.magicDamage, m.color, m.speed, m.size, false));
+            enemy.magicEnergy = 0;
+          }
+        }
+      }
+    }
+  }
+});
+window.addEventListener("keyup", e => { keys[e.code] = false; });
+canvas.addEventListener("mousemove", e => {
+  const r = canvas.getBoundingClientRect();
+  mousePos.x = (e.clientX - r.left) * (WIDTH / r.width); mousePos.y = (e.clientY - r.top) * (HEIGHT / r.height);
+});
+canvas.addEventListener("contextmenu", e => e.preventDefault());
+canvas.addEventListener("auxclick", e => { if (e.button === 1) e.preventDefault(); });
+
+canvas.addEventListener("mousedown", e => {
+  initAudio();
+  activeMouseButtons.add(e.button);
+  if (e.button === 0) mousePressed = true;
+
+  if (screenState === "SETTINGS" && settingsTab === "CONTROLS" && listeningAction && listeningDevice === "MOUSE") {
+    e.preventDefault();
+    Object.keys(gameData.mousebinds).forEach(k => {
+      if (gameData.mousebinds[k] === e.button) gameData.mousebinds[k] = -1;
+    });
+    gameData.mousebinds[listeningAction] = e.button;
+    listeningAction = null;
+    listeningDevice = null;
+    saveGameProgress();
+    sfx.slash();
+    return;
+  }
+
+  if (screenState === "START" && e.button === 0 && hadSavedProgress && pointInRect(mousePos.x, mousePos.y, newGameBtn)) {
+    if (confirm("Start a NEW GAME? All saved progress will be erased.")) {
+      try { localStorage.removeItem(SAVE_STORAGE_KEY); } catch (_) {}
+      window.removeEventListener("beforeunload", saveGameProgress);
+      location.reload();
+    }
+    return;
+  }
+  if (screenState === "START" && e.button === 0 && pointInRect(mousePos.x, mousePos.y, startBtn)) {
+    screenState = "MAP"; sfx.slash(); syncMusic(false);
+  } else if (screenState === "MAP" && e.button === 0) {
+    if (pointInRect(mousePos.x, mousePos.y, mapMenuBtn)) {
+      screenState = "SETTINGS"; settingsTab = "MISSIONS"; sfx.slash(); syncMusic(false);
+      return;
+    }
+    if (pointInRect(mousePos.x, mousePos.y, mapFightBtn)) {
+      startStoryBattle(); sfx.slash();
+      return;
+    }
+    STORY_ACTS.forEach((act, idx) => {
+      const bx = 152 + idx * 145, by = 52, bw = 136, bh = 32;
+      if (pointInRect(mousePos.x, mousePos.y, { x: bx, y: by, w: bw, h: bh }) && gameData.unlockedActs.includes(act.id)) {
+        gameData.selectedActId = act.id;
+        saveGameProgress();
+        sfx.slash();
+      }
+    });
+    const curAct = getCurrentAct();
+    curAct.nodes.forEach((nd, idx) => {
+      const r = nd.isBossNode ? 33 : 25;
+      if (Math.hypot(mousePos.x - nd.x, mousePos.y - nd.y) <= r) {
+        const lk = getNodeLockInfo(curAct, idx);
+        gameData.actSelected[curAct.id] = Math.min(idx, Math.min(4, gameData.actProgress[curAct.id] || 0));
+        lastLevelUpSummary = lk.locked ? lk.reason : "";
+        saveGameProgress();
+        if (lk.locked) sfx.block(); else sfx.slash();
+      }
+    });
+  } else if (screenState === "BATTLE") {
+    if (e.button === 0) {
+      if (pointInRect(mousePos.x, mousePos.y, gearBtn)) { listeningAction = null; listeningDevice = null; saveGameProgress(); screenState = "SETTINGS"; fightPaused = true; syncMusic(false); return; }
+      else if (pointInRect(mousePos.x, mousePos.y, mapTopBtn)) { listeningAction = null; listeningDevice = null; saveGameProgress(); screenState = "MAP"; fightPaused = true; syncMusic(false); return; }
+      else if (pointInRect(mousePos.x, mousePos.y, pauseBtn)) { fightPaused = !fightPaused; return; }
+      else if (pointInRect(mousePos.x, mousePos.y, soundBtn)) {
+        soundMuted = !soundMuted;
+        if (!soundMuted) syncMusic(true); else stopShadowBgm();
+        return;
+      }
+      else if (pointInRect(mousePos.x, mousePos.y, weatherBtn)) {
+        weatherIndex = (weatherIndex + 1) % WEATHER_MODES.length; weatherAutoTimer = 0;
+        if (WEATHER_MODES[weatherIndex] === "LIGHTNING") triggerLightning();
+        else if (WEATHER_MODES[weatherIndex] === "WIND") sfx.windGust();
+        else if (WEATHER_MODES[weatherIndex] === "RAIN") sfx.rainDrop();
+        return;
+      }
+      else if (pointInRect(mousePos.x, mousePos.y, bgNextBtn)) {
+        if (battleMode === "CITADEL") { currentCitadelBgIdx = (currentCitadelBgIdx + 1) % 4; citadelBgTimer = 0; }
+        else { currentBgIdx = (currentBgIdx + 1) % 6; bgSwitchTimer = 0; }
+        sfx.slash();
+        return;
+      }
+      else if (!fightPaused && pointInRect(mousePos.x, mousePos.y, potionBtn)) {
+        triggerCombatAction("potion");
+        return;
+      }
+      else if (!fightPaused && pointInRect(mousePos.x, mousePos.y, throwBtn)) {
+        triggerCombatAction("throwWep");
+        return;
+      }
+      else if (!fightPaused && pointInRect(mousePos.x, mousePos.y, punchBtn)) {
+        triggerCombatAction("punch");
+        return;
+      }
+      else if (!fightPaused && pointInRect(mousePos.x, mousePos.y, kickBtn)) {
+        triggerCombatAction("kick");
+        return;
+      }
+      else if (fightPaused && pointInRect(mousePos.x, mousePos.y, readyFightBtn)) {
+        fightPaused = false; combatEngaged = false;
+        bannerMsg = currentEnemyOverpowered ? "EXTREME GUARD! ATTACK TO ENGAGE!" : (battleMode === "CITADEL" ? `ROUND ${citadelRound}/10 — ATTACK TO ENGAGE!` : "ATTACK TO START FIGHT!");
+        bannerTimer = 60; sfx.slash(); syncMusic(false);
+        return;
+      }
+    }
+
+    if (!fightPaused) {
+      let padClicked = false;
+      if (e.button === 0 && gameData.showMousePad) {
+        mouseBtns.forEach(b => {
+          if (pointInRect(mousePos.x, mousePos.y, b.rect)) {
+            padClicked = true;
+            if (["attack", "kick", "punch", "magic"].includes(b.key)) triggerCombatAction(b.key);
+          }
+        });
+      }
+      if (!padClicked && mousePos.y > 150) {
+        const mb = gameData.mousebinds;
+        for (const [act, boundBtn] of Object.entries(mb)) {
+          if (boundBtn === e.button && act !== "block") {
+            triggerCombatAction(act);
+            break;
+          }
+        }
+      }
+    }
+  } else if (screenState === "SETTINGS" && e.button === 0) {
+    if (pointInRect(mousePos.x, mousePos.y, { x: WIDTH - 165, y: 18, w: 140, h: 38 })) {
+      listeningAction = null; listeningDevice = null; saveGameProgress(); screenState = "MAP"; fightPaused = true; player.resetStats();
+      syncMusic(false);
+    }
+    if (pointInRect(mousePos.x, mousePos.y, { x: WIDTH - 385, y: 18, w: 205, h: 38 })) { gameData.showMousePad = !gameData.showMousePad; saveGameProgress(); }
+    MENU_TABS.forEach((t, i) => {
+      if (pointInRect(mousePos.x, mousePos.y, { x: 15, y: 58 + i * 46, w: 215, h: 40 })) {
+        listeningAction = null; listeningDevice = null; settingsTab = t;
+        if (["MISSIONS", "PVP", "TRAINING"].includes(t)) { battleMode = t === "MISSIONS" ? "MISSION" : t; p1Wins = 0; p2Wins = 0; }
+        syncMusic(false);
+      }
+    });
+
+    if (settingsTab === "MISSIONS") {
+      syncLevelUnlocks(false);
+      STORY_ACTS.forEach((act, idx) => {
+        const r = { x: 265, y: 118 + idx * 54, w: 335, h: 44 };
+        const unlocked = gameData.unlockedActs.includes(act.id);
+        if (pointInRect(mousePos.x, mousePos.y, r) && unlocked) {
+          gameData.selectedActId = act.id;
+          saveGameProgress();
+          sfx.slash();
+        }
+      });
+      if (pointInRect(mousePos.x, mousePos.y, { x: 265, y: 292, w: 335, h: 44 })) {
+        screenState = "MAP"; sfx.slash(); syncMusic(false);
+      }
+      if (pointInRect(mousePos.x, mousePos.y, { x: 265, y: 346, w: 335, h: 44 })) {
+        battleMode = "CITADEL"; midEnemySpawned = false; enemy2 = null; currentCitadelBgIdx = 0;
+        combatEngaged = false; crowdExcitement = 0;
+        screenState = "BATTLE"; fightPaused = true; enemy = new Fighter(600, GROUND_Y - 105, false); player.resetStats(); projectiles = []; activeMagicEffects = []; syncMusic(false);
+      }
+    } else if (settingsTab === "PVP") {
+      const wL = Object.keys(WEAPONS), cL = Object.keys(CHARACTERS);
+      if (pointInRect(mousePos.x, mousePos.y, { x: 270, y: 154, w: 300, h: 38 })) { gameData.p2Weapon = wL[(wL.indexOf(gameData.p2Weapon) + 1) % wL.length]; saveGameProgress(); }
+      if (pointInRect(mousePos.x, mousePos.y, { x: 585, y: 154, w: 300, h: 38 })) { gameData.p2Char = cL[(cL.indexOf(gameData.p2Char) + 1) % cL.length]; saveGameProgress(); }
+      if (pointInRect(mousePos.x, mousePos.y, pvpMusicBtn)) {
+        const order = ["MAP1", "MAP2", "PVP"]; pvpMusicPreset = order[(order.indexOf(pvpMusicPreset) + 1) % order.length]; syncMusic(true);
+      }
+      if (pointInRect(mousePos.x, mousePos.y, hostRoomBtn)) hostOnlineRoom();
+      else if (pointInRect(mousePos.x, mousePos.y, joinRoomBtn)) joinOnlineRoom(roomInputEl.value);
+      else if (pointInRect(mousePos.x, mousePos.y, disconnectRoomBtn)) disconnectMultiplayer();
+      if (pointInRect(mousePos.x, mousePos.y, startOnlineFightBtn)) {
+        battleMode = "PVP"; p1Wins = 0; p2Wins = 0; enemy2 = null; midEnemySpawned = false;
+        combatEngaged = false; crowdExcitement = 0;
+        screenState = "BATTLE"; fightPaused = false;
+        player = new Fighter(290, GROUND_Y - 105, true); enemy = new Fighter(600, GROUND_Y - 105, false, true);
+        projectiles = []; activeMagicEffects = [];
+        sendNetData({ type: "START_PVP", pvpMusicPreset, bgIdx: currentBgIdx, weatherIndex }); syncMusic(true);
+      } else if (pointInRect(mousePos.x, mousePos.y, startOfflineFightBtn)) {
+        battleMode = "PVP"; p1Wins = 0; p2Wins = 0; enemy2 = null; midEnemySpawned = false;
+        combatEngaged = false; crowdExcitement = 0;
+        screenState = "BATTLE"; fightPaused = true;
+        player = new Fighter(290, GROUND_Y - 105, true); enemy = new Fighter(600, GROUND_Y - 105, false, true);
+        projectiles = []; activeMagicEffects = []; syncMusic(true);
+      }
+    } else if (settingsTab === "TRAINING" && pointInRect(mousePos.x, mousePos.y, { x: 270, y: 240, w: 300, h: 46 })) {
+      battleMode = "TRAINING"; enemy2 = null; midEnemySpawned = false; combatEngaged = false; crowdExcitement = 0;
+      screenState = "BATTLE"; fightPaused = true; enemy = new Fighter(600, GROUND_Y - 105, false); player.resetStats(); projectiles = []; activeMagicEffects = []; syncMusic(false);
+    } else if (settingsTab === "WEAPONS") {
+      Object.entries(WEAPONS).forEach(([wn, inf], idx) => {
+        const col = idx % 2, row = Math.floor(idx / 2);
+        if (pointInRect(mousePos.x, mousePos.y, { x: 260 + col * 172, y: 112 + row * 46, w: 164, h: 38 })) {
+          previewWeapon = wn;
+          if (gameData.ownedWeapons.includes(wn)) { gameData.equippedWeapon = wn; saveGameProgress(); }
+          else if (gameData.level >= inf.unlockLvl && gameData.coins >= inf.cost) {
+            gameData.coins -= inf.cost; gameData.ownedWeapons.push(wn); gameData.equippedWeapon = wn; saveGameProgress(); sfx.heal();
+          }
+        }
+      });
+    } else if (settingsTab === "ARMOR") {
+      Object.entries(HELMETS).forEach(([hn, inf], idx) => {
+        if (pointInRect(mousePos.x, mousePos.y, { x: 260, y: 116 + idx * 41, w: 215, h: 35 })) {
+          previewHelmet = hn; previewFocus = "HELMET";
+          if (gameData.ownedHelmets.includes(hn)) { gameData.equippedHelmet = hn; saveGameProgress(); sfx.slash(); }
+          else if (gameData.level >= inf.unlockLvl && gameData.coins >= inf.cost) {
+            gameData.coins -= inf.cost; gameData.ownedHelmets.push(hn); gameData.equippedHelmet = hn; saveGameProgress(); sfx.heal();
+          }
+        }
+      });
+      Object.entries(ARMORS).forEach(([an, inf], idx) => {
+        if (pointInRect(mousePos.x, mousePos.y, { x: 485, y: 116 + idx * 41, w: 215, h: 35 })) {
+          previewArmor = an; previewFocus = "ARMOR";
+          if (gameData.ownedArmors.includes(an)) { gameData.equippedArmor = an; saveGameProgress(); sfx.slash(); }
+          else if (gameData.level >= inf.unlockLvl && gameData.coins >= inf.cost) {
+            gameData.coins -= inf.cost; gameData.ownedArmors.push(an); gameData.equippedArmor = an; saveGameProgress(); sfx.heal();
+          }
+        }
+      });
+    } else if (settingsTab === "STYLES") {
+      Object.entries(FIGHT_STYLES).forEach(([stName, inf], idx) => {
+        if (pointInRect(mousePos.x, mousePos.y, { x: 265, y: 122 + idx * 42, w: 310, h: 35 }) && gameData.unlockedStyles.includes(stName)) {
+          gameData.equippedStyle = stName; saveGameProgress(); sfx.slash();
+        }
+      });
+      Object.entries(THROWABLES).forEach(([thName, inf], idx) => {
+        const col = idx % 2, row = Math.floor(idx / 2);
+        if (pointInRect(mousePos.x, mousePos.y, { x: 265 + col * 315, y: 315 + row * 44, w: 305, h: 36 })) {
+          previewThrowable = thName;
+          if (gameData.ownedThrowables.includes(thName)) { gameData.equippedThrowable = thName; saveGameProgress(); }
+          else if (gameData.level >= inf.unlockLvl && gameData.coins >= inf.cost) {
+            gameData.coins -= inf.cost; gameData.ownedThrowables.push(thName); gameData.equippedThrowable = thName; saveGameProgress(); sfx.heal();
+          }
+        }
+      });
+    } else if (settingsTab === "KICKS") {
+      syncLevelUnlocks(false);
+      [0, 1, 2, 3].forEach((af, fIdx) => {
+        const fr = { x: 260 + fIdx * 80, y: 88, w: 74, h: 25 };
+        if (pointInRect(mousePos.x, mousePos.y, fr)) {
+          moveActFilter = af;
+          sfx.slash();
+        }
+      });
+
+      const filteredKicks = Object.entries(KICKS).filter(([, inf]) => moveActFilter === 0 || inf.act === moveActFilter);
+      filteredKicks.forEach(([kn], idx) => {
+        const col = idx % 2, row = Math.floor(idx / 2);
+        const kr = { x: 260 + col * 164, y: 120 + row * 34, w: 158, h: 29 };
+        if (pointInRect(mousePos.x, mousePos.y, kr)) {
+          previewKick = kn;
+          if (gameData.unlockedKicks.includes(kn)) { gameData.equippedKick = kn; saveGameProgress(); sfx.kick(); }
+        }
+      });
+
+      const filteredPunches = Object.entries(PUNCHES).filter(([, inf]) => moveActFilter === 0 || inf.act === moveActFilter);
+      filteredPunches.forEach(([pn], idx) => {
+        const col = idx % 2, row = Math.floor(idx / 2);
+        const pr = { x: 260 + col * 164, y: 292 + row * 34, w: 158, h: 29 };
+        if (pointInRect(mousePos.x, mousePos.y, pr)) {
+          previewPunch = pn;
+          if (gameData.unlockedPunches.includes(pn)) { gameData.equippedPunch = pn; saveGameProgress(); sfx.punch(); }
+        }
+      });
+
+      Object.entries(THROWS).forEach(([thn], idx) => {
+        const tr = { x: 260 + idx * 109, y: 432, w: 103, h: 32 };
+        if (pointInRect(mousePos.x, mousePos.y, tr)) {
+          previewThrow = thn;
+          if (gameData.unlockedThrows.includes(thn)) { gameData.equippedThrow = thn; saveGameProgress(); sfx.throwGrapple(); }
+        }
+      });
+    } else if (settingsTab === "CHARACTERS") {
+      Object.entries(CHARACTERS).forEach(([cn], idx) => {
+        if (pointInRect(mousePos.x, mousePos.y, { x: 265, y: 122 + idx * 42, w: 320, h: 36 })) { previewChar = cn; if (gameData.unlockedChars.includes(cn)) { gameData.equippedChar = cn; saveGameProgress(); } }
+      });
+      if (pointInRect(mousePos.x, mousePos.y, { x: 265, y: 380, w: 320, h: 38 }) && gameData.coins >= 100) { gameData.coins -= 100; gameData.maxHpBonus += 25; saveGameProgress(); sfx.heal(); }
+      if (pointInRect(mousePos.x, mousePos.y, { x: 265, y: 424, w: 320, h: 38 }) && gameData.coins >= 60) { gameData.coins -= 60; gameData.potions++; saveGameProgress(); sfx.heal(); }
+    } else if (settingsTab === "MAGIC") {
+      syncLevelUnlocks(false);
+      Object.entries(MAGICS).forEach(([mn, inf], idx) => {
+        const col = idx % 2, row = Math.floor(idx / 2);
+        if (pointInRect(mousePos.x, mousePos.y, { x: 260 + col * 172, y: 118 + row * 46, w: 164, h: 38 })) {
+          previewMagic = mn;
+          if (gameData.unlockedMagics.includes(mn)) { gameData.equippedMagic = mn; saveGameProgress(); }
+        }
+      });
+      if (pointInRect(mousePos.x, mousePos.y, { x: 265, y: 362, w: 325, h: 40 }) && gameData.coins >= 100) { gameData.coins -= 100; gameData.magicBonus += 15; saveGameProgress(); sfx.magic(); }
+    } else if (settingsTab === "CONTROLS") {
+      KEYBIND_LABELS.forEach(([act], idx) => {
+        const r = { x: 265, y: 120 + idx * 34, w: 295, h: 29 };
+        if (pointInRect(mousePos.x, mousePos.y, r)) {
+          listeningAction = act;
+          listeningDevice = "KEY";
+          sfx.slash();
+        }
+      });
+      MOUSEBIND_LABELS.forEach(([act], idx) => {
+        const r = { x: 580, y: 120 + idx * 44, w: 310, h: 36 };
+        if (pointInRect(mousePos.x, mousePos.y, r)) {
+          listeningAction = act;
+          listeningDevice = "MOUSE";
+          sfx.slash();
+        }
+      });
+      if (pointInRect(mousePos.x, mousePos.y, { x: 580, y: 356, w: 310, h: 36 })) {
+        Object.keys(gameData.mousebinds).forEach(k => { gameData.mousebinds[k] = -1; });
+        listeningAction = null; listeningDevice = null;
+        saveGameProgress(); sfx.slash();
+      }
+      if (pointInRect(mousePos.x, mousePos.y, { x: 265, y: 444, w: 295, h: 38 })) {
+        gameData.keybinds = { ...DEFAULT_KEYBINDS };
+        gameData.mousebinds = { ...DEFAULT_MOUSEBINDS };
+        listeningAction = null; listeningDevice = null;
+        saveGameProgress(); sfx.heal();
+      }
+    }
+  }
+});
+window.addEventListener("mouseup", e => {
+  activeMouseButtons.delete(e.button);
+  if (e.button === 0) mousePressed = false;
+});
+window.addEventListener("blur", () => {
+  activeMouseButtons.clear();
+  mousePressed = false;
+});
+window.addEventListener("resize", updateRoomInputVisibility);
+window.addEventListener("beforeunload", saveGameProgress);
+
+function renderFrame() {
+  updateRoomInputVisibility();
+  const kb = gameData.keybinds;
+  const mb = gameData.mousebinds;
+  const mIn = { left: false, right: false, jump: false, block: false };
+  if (screenState === "BATTLE" && !fightPaused) {
+    if (gameData.showMousePad && mousePressed) {
+      mouseBtns.forEach(b => { if (pointInRect(mousePos.x, mousePos.y, b.rect) && b.key in mIn) mIn[b.key] = true; });
+    }
+    if (mb.block >= 0 && activeMouseButtons.has(mb.block) && mousePos.y > 150) {
+      mIn.block = true;
+    }
+  }
+  if (screenState === "START") {
+    drawArenaBackground("START", true);
+    drawMoonAndBats(WIDTH / 2 + 210, 125, 42);
+    ctx.fillStyle = "rgba(165, 20, 30, 0.72)"; ctx.beginPath(); ctx.arc(WIDTH / 2, 235, 145, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "rgba(210, 45, 45, 0.75)"; ctx.beginPath(); ctx.arc(WIDTH / 2, 235, 130, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = BLACK; ctx.fillRect(0, GROUND_Y, WIDTH, 75);
+    drawFighterModel(WIDTH / 2 - 110, GROUND_Y, 1.35, BLACK, GREEN, GREEN, WEAPONS["Lynx Claws"], true, true, false, 0, 2, false, "snap", 3, false, false, null, null, "straight", false, true);
+    drawFighterModel(WIDTH / 2 + 110, GROUND_Y, 1.55, "#242733", GOLD, RED, WEAPONS["Titan Giant Cleaver"], false, false, false, 0, 5, false, "round", 4, false, true, null, null, "straight", false, true);
+    drawText("SHADOW FIGHT: TITAN'S ARENA", WIDTH / 2 + 3, 58, 38, BLACK, "center");
+    drawText("SHADOW FIGHT: TITAN'S ARENA", WIDTH / 2, 55, 38, GOLD, "center");
+    fillRoundRect(startBtn.x, startBtn.y, startBtn.w, startBtn.h, 14, pointInRect(mousePos.x, mousePos.y, startBtn) ? RED : BLOOD_RED, GOLD, 3);
+    drawText(hadSavedProgress ? "CONTINUE WORLD MAP" : "OPEN WORLD MAP", startBtn.x + startBtn.w / 2, startBtn.y + 26, 19, WHITE, "center");
+    if (hadSavedProgress) drawButton(newGameBtn, "NEW GAME (RESET)", RED, RED);
+  } else if (screenState === "MAP") {
+    drawParchmentWorldMap();
+  } else if (screenState === "SETTINGS") {
+    ctx.fillStyle = PANEL_BG; ctx.fillRect(0, 0, WIDTH, HEIGHT);
+    ctx.fillStyle = SIDEBAR_BG; ctx.fillRect(0, 0, 245, HEIGHT);
+    ctx.strokeStyle = GOLD; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(245, 0); ctx.lineTo(245, HEIGHT); ctx.stroke();
+    drawText("SHADOW MENU", 122, 30, 19, GOLD, "center");
+    [
+      ["MISSIONS", "World Map"], ["PVP", "Friend Match (2P)"], ["TRAINING", "Training Ground"],
+      ["WEAPONS", "Weapons (15)"], ["ARMOR", "Helmets & Armor"], ["STYLES", "Styles & Throw"],
+      ["KICKS", "Kicks, Punch & Throw"], ["CHARACTERS", "Fighters (6)"], ["MAGIC", "Magic (10)"], ["CONTROLS", "Key & Mouse"]
+    ].forEach(([tk, tt], i) => {
+      const r = { x: 15, y: 58 + i * 46, w: 215, h: 40 }, act = settingsTab === tk;
+      fillRoundRect(r.x, r.y, r.w, r.h, 9, act ? BLOOD_RED : (pointInRect(mousePos.x, mousePos.y, r) ? HOVER_BG : CARD_BG), act ? GOLD : null, 2);
+      drawTabIcon(tk, r.x + 25, r.y + 20, act ? GOLD : WHITE); drawText(tt, r.x + 48, r.y + 20, 12, WHITE);
+    });
+    drawText(`Coins: ${gameData.coins} | Level: ${gameData.level}`, 260, 36, 15, GOLD);
+    drawButton({ x: WIDTH - 385, y: 18, w: 205, h: 38 }, gameData.showMousePad ? "Mouse Pad: ON" : "Mouse Pad: OFF", CYAN, CYAN);
+    drawButton({ x: WIDTH - 165, y: 18, w: 140, h: 38 }, "WORLD MAP >", GREEN, GREEN);
+
+    if (settingsTab === "MISSIONS") {
+      syncLevelUnlocks(false);
+      drawText("WORLD ACTS (Lynx -> Hermit -> Titan)", 265, 92, 17, GOLD);
+      STORY_ACTS.forEach((act, idx) => {
+        const r = { x: 265, y: 118 + idx * 54, w: 335, h: 44 };
+        const unlocked = gameData.unlockedActs.includes(act.id);
+        const sel = gameData.selectedActId === act.id;
+        drawButton(r, unlocked ? `${act.actLabel}: ${act.bossName} ${sel ? "[SELECTED]" : ""}` : `${act.actLabel}: ${act.bossName} [LOCKED]`, sel ? GOLD : (unlocked ? act.accent : "#666"), unlocked ? WHITE : "#999");
+      });
+      drawButton({ x: 265, y: 292, w: 335, h: 44 }, "OPEN PARCHMENT WORLD MAP >>", GOLD, GOLD);
+      drawButton({ x: 265, y: 346, w: 335, h: 44 }, `CITADEL SURVIVAL (ROUND ${citadelRound}/10) >>`, PURPLE, CYAN);
+
+      const curAct = getCurrentAct();
+      const spec = getCurrentStageEnemySpec(curAct.id);
+      const gate = { ...getStageGateStatus(spec), ready: !getNodeLockInfo(curAct, Math.min(4, gameData.actSelected[curAct.id] || 0)).locked };
+      fillRoundRect(620, 118, 270, 272, 12, SIDEBAR_BG, !gate.ready ? RED : spec.band, 2);
+      drawText(`Next: ${spec.name}`, 636, 144, 16, GOLD);
+      drawFighterModel(755, 310, Math.min(1.15, spec.scale), spec.col, spec.band, spec.band, WEAPONS[spec.wep], false, false, false, 0, 0, false, "snap", spec.tier, false, !!spec.isRobot);
+      drawText(`Guard EXP: ${gate.curExp}/${gate.reqExp} (${curAct.actLabel})`, 636, 338, 12, CYAN);
+      drawText(gate.ready ? "All EXP & Gear Unlocked!" : `Locked Gear/EXP: ${gate.missing.join(", ")}`, 636, 362, 10, gate.ready ? GREEN : RED);
+    } else if (settingsTab === "ARMOR") {
+      drawText("HELMETS (Head Def)", 260, 94, 14, CYAN);
+      drawText("ARMOR (Body & Kick)", 485, 94, 14, GOLD);
+      Object.entries(HELMETS).forEach(([hn, inf], idx) => {
+        const eq = gameData.equippedHelmet === hn, own = gameData.ownedHelmets.includes(hn);
+        const st = eq ? "[EQ]" : (own ? "[OWN]" : (gameData.level >= inf.unlockLvl ? `${inf.cost}c` : `L${inf.unlockLvl}`));
+        drawButton({ x: 260, y: 116 + idx * 41, w: 215, h: 35 }, `${hn} ${st}`, eq ? GOLD : inf.color, WHITE, [inf.icon, inf.color, "helmet"]);
+      });
+      Object.entries(ARMORS).forEach(([an, inf], idx) => {
+        const eq = gameData.equippedArmor === an, own = gameData.ownedArmors.includes(an);
+        const st = eq ? "[EQ]" : (own ? "[OWN]" : (gameData.level >= inf.unlockLvl ? `${inf.cost}c` : `L${inf.unlockLvl}`));
+        drawButton({ x: 485, y: 116 + idx * 41, w: 215, h: 35 }, `${an} ${st}`, eq ? GOLD : inf.color, WHITE, [inf.icon, inf.color, "armor"]);
+      });
+
+      const hInf = HELMETS[previewHelmet] || HELMETS["Light Helmet"];
+      const aInf = ARMORS[previewArmor] || ARMORS["Cloth"];
+      fillRoundRect(710, 116, 185, 345, 12, SIDEBAR_BG, previewFocus === "HELMET" ? hInf.color : aInf.color, 2);
+      if (previewFocus === "HELMET") {
+        drawText(previewHelmet, 802, 142, 14, GOLD, "center");
+        drawHelmetIcon(hInf.icon, hInf.color, 802, 208, 34);
+        drawText(`Head Def: ${Math.round(hInf.headDef * 100)}%`, 802, 268, 12.5, CYAN, "center");
+        drawText(`Effect: ${hInf.effect}`, 802, 290, 11.5, WHITE, "center");
+        drawText(hInf.desc, 802, 322, 10, GOLD, "center");
+      } else {
+        drawText(previewArmor, 802, 142, 14, GOLD, "center");
+        drawArmorIcon(aInf.icon, aInf.color, 802, 208, 34);
+        drawText(`Body Def: ${Math.round(aInf.bodyDef * 100)}%`, 802, 268, 12.5, GOLD, "center");
+        drawText(`Kick Bonus: +${aInf.kickBonus}`, 802, 290, 11.5, CYAN, "center");
+        drawText(`Effect: ${aInf.effect}`, 802, 312, 11, WHITE, "center");
+        drawText(aInf.desc, 802, 338, 10, GOLD, "center");
+      }
+      drawText(`Active: ${gameData.equippedHelmet} | ${gameData.equippedArmor}`, 260, 386, 11.5, GREEN);
+    } else if (settingsTab === "PVP") {
+      drawText("2-PLAYER FRIEND MATCH (2-LAP ONLINE OR SAME LAP)", 270, 96, 20, CYAN);
+      drawButton({ x: 270, y: 154, w: 300, h: 38 }, `P1/Host Weapon: ${gameData.p2Weapon}`, CYAN, CYAN);
+      drawButton({ x: 585, y: 154, w: 300, h: 38 }, `P1/Host Fighter: ${gameData.p2Char}`, CYAN, CYAN);
+      const musicLabel = pvpMusicPreset === "MAP1" ? "MAP 1 SONGS (3 TRACKS)" : (pvpMusicPreset === "MAP2" ? "MAP 2 SONGS (2 TRACKS)" : "PVP DEFAULT SONG");
+      drawButton(pvpMusicBtn, `Fight Music: ${musicLabel}`, GOLD, GOLD);
+      drawText(`Status: ${netState.status}`, 622, 223, 14, GOLD);
+      drawButton(hostRoomBtn, "HOST ONLINE ROOM", GREEN, GREEN);
+      drawButton(joinRoomBtn, "JOIN ROOM", CYAN, CYAN);
+      drawButton(disconnectRoomBtn, "DISCONNECT", RED, RED);
+      if (netState.role !== "HOST") drawText("Type Room Code below ->", 505, 336, 13, WHITE);
+      else drawText(`Share Room Code: ${netState.roomCode}`, 270, 336, 16, GOLD);
+      drawButton(startOnlineFightBtn, "START ONLINE 2-LAP FIGHT >>", GOLD, GOLD);
+      drawButton(startOfflineFightBtn, "SAME LAP 2P >>", CYAN, CYAN);
+    } else if (settingsTab === "TRAINING") {
+      drawText("SHADOW TRAINING DOJO", 270, 105, 28, GOLD);
+      drawText(`Photo: training_bg.jpg | ${formatKeyCode(kb.left)}/${formatKeyCode(kb.right)}/${formatKeyCode(kb.jump)}/${formatKeyCode(kb.block)} Move | J Punch | ${formatKeyCode(kb.kick)} Kick | ${formatKeyCode(kb.throwWep)} Throw`, 270, 155, 12.5, WHITE);
+      drawButton({ x: 270, y: 240, w: 300, h: 46 }, "ENTER TRAINING GROUND >>", GREEN, GREEN);
+    } else if (settingsTab === "WEAPONS") {
+      drawText("WEAPONS ARSENAL (Unlock by Level Up or Buy)", 260, 92, 16, BLUE);
+      Object.entries(WEAPONS).forEach(([wn, inf], idx) => {
+        const col = idx % 2, row = Math.floor(idx / 2);
+        const eq = gameData.equippedWeapon === wn, own = gameData.ownedWeapons.includes(wn);
+        const st = eq ? "[EQ]" : (own ? "[OWN]" : (gameData.level >= inf.unlockLvl ? `${inf.cost}c` : `L${inf.unlockLvl}`));
+        drawButton({ x: 260 + col * 172, y: 112 + row * 46, w: 164, h: 38 }, `${wn} ${st}`, eq ? GOLD : inf.color, WHITE);
+      });
+      const wi = WEAPONS[previewWeapon];
+      fillRoundRect(615, 112, 275, 365, 12, SIDEBAR_BG, wi.color, 2);
+      drawText(previewWeapon, 752, 140, 17, GOLD, "center");
+      drawWeaponGraphic(wi.type, wi.color, 675, 255, 830, 175, 7);
+      drawText(`Damage: ${wi.damage} | Reach: ${wi.range}`, 752, 312, 13.5, CYAN, "center");
+      drawText(`Effect: ${wi.effect} | Unlock: Lvl ${wi.unlockLvl}`, 752, 336, 12, WHITE, "center");
+      drawText(wi.desc, 752, 362, 10.5, GOLD, "center");
+    } else if (settingsTab === "STYLES") {
+      drawText("FIGHTING STYLES & THROWABLES", 265, 96, 17, CYAN);
+      Object.entries(FIGHT_STYLES).forEach(([stName, inf], idx) => {
+        const eq = gameData.equippedStyle === stName, unl = gameData.unlockedStyles.includes(stName);
+        drawButton({ x: 265, y: 122 + idx * 42, w: 310, h: 35 }, `${stName} ${eq ? "[EQ]" : (unl ? "" : `[LVL ${inf.unlockLvl}]`)}`, eq ? GOLD : (unl ? CYAN : "#666"), unl ? WHITE : "#999");
+      });
+      fillRoundRect(595, 122, 295, 168, 12, SIDEBAR_BG, CYAN, 2);
+      const si = FIGHT_STYLES[gameData.equippedStyle];
+      drawText(`Style: ${gameData.equippedStyle}`, 742, 150, 16, GOLD, "center");
+      drawText(`Speed Mult: ${si.spdMult}x | CD: ${Math.round(si.cdMult * 100)}%`, 742, 185, 13, CYAN, "center");
+      drawText(si.desc, 742, 220, 11, WHITE, "center");
+
+      Object.entries(THROWABLES).forEach(([thName, inf], idx) => {
+        const col = idx % 2, row = Math.floor(idx / 2);
+        const eq = gameData.equippedThrowable === thName, own = gameData.ownedThrowables.includes(thName);
+        const st = eq ? "[EQ]" : (own ? "[OWN]" : (gameData.level >= inf.unlockLvl ? `${inf.cost}c` : `L${inf.unlockLvl}`));
+        drawButton({ x: 265 + col * 315, y: 315 + row * 44, w: 305, h: 36 }, `${thName} ${st}`, eq ? GOLD : inf.color, WHITE, [inf.icon, inf.color, "throw"]);
+      });
+    } else if (settingsTab === "KICKS") {
+      syncLevelUnlocks(false);
+      [0, 1, 2, 3].forEach((af, fIdx) => {
+        const fr = { x: 260 + fIdx * 80, y: 88, w: 74, h: 25 };
+        const act = moveActFilter === af;
+        fillRoundRect(fr.x, fr.y, fr.w, fr.h, 6, act ? GOLD : CARD_BG, act ? WHITE : "#666", 1.5);
+        drawText(af === 0 ? "ALL ACTS" : `ACT ${af}`, fr.x + fr.w / 2, fr.y + fr.h / 2, 10, act ? BLACK : WHITE, "center");
+      });
+
+      const filteredKicks = Object.entries(KICKS).filter(([, inf]) => moveActFilter === 0 || inf.act === moveActFilter);
+      filteredKicks.forEach(([kn, inf], idx) => {
+        const col = idx % 2, row = Math.floor(idx / 2);
+        const eq = gameData.equippedKick === kn, unl = gameData.unlockedKicks.includes(kn);
+        const kr = { x: 260 + col * 164, y: 120 + row * 34, w: 158, h: 29 };
+        drawButton(kr, `${kn} ${eq ? "[EQ]" : (unl ? "" : `[L${inf.unlockLvl}]`)}`, eq ? GOLD : (unl ? inf.color : "#666"), unl ? WHITE : "#999", ["kick", inf.color, "kick"]);
+      });
+
+      const filteredPunches = Object.entries(PUNCHES).filter(([, inf]) => moveActFilter === 0 || inf.act === moveActFilter);
+      filteredPunches.forEach(([pn, inf], idx) => {
+        const col = idx % 2, row = Math.floor(idx / 2);
+        const eq = gameData.equippedPunch === pn, unl = gameData.unlockedPunches.includes(pn);
+        const pr = { x: 260 + col * 164, y: 292 + row * 34, w: 158, h: 29 };
+        drawButton(pr, `${pn} ${eq ? "[EQ]" : (unl ? "" : `[L${inf.unlockLvl}]`)}`, eq ? GOLD : (unl ? inf.color : "#666"), unl ? WHITE : "#999", ["punch", inf.color, "punch"]);
+      });
+
+      Object.entries(THROWS).forEach(([thn, inf], idx) => {
+        const eq = gameData.equippedThrow === thn, unl = gameData.unlockedThrows.includes(thn);
+        const tr = { x: 260 + idx * 109, y: 432, w: 103, h: 32 };
+        drawButton(tr, `${thn} ${eq ? "[EQ]" : (unl ? "" : `L${inf.unlockLvl}`)}`, eq ? GOLD : (unl ? inf.color : "#666"), unl ? WHITE : "#999");
+      });
+
+      const ki = KICKS[previewKick] || KICKS["Front Snap Kick"];
+      const pi = PUNCHES[previewPunch] || PUNCHES["Straight Punch"];
+      const gi = THROWS[previewThrow] || THROWS["Forward Throw"];
+      fillRoundRect(595, 88, 300, 380, 12, SIDEBAR_BG, ki.color, 2);
+      drawText(`Kick: ${previewKick} (Act ${ki.act})`, 745, 114, 14, GOLD, "center");
+      drawFighterModel(745, 224, 0.9, "#1c2233", ki.color, ki.color, WEAPONS[gameData.equippedWeapon], true, false, false, 0, 0, true, ki.style, 3);
+      drawText(`Kick Mult: ${Math.round(ki.dmgMult * 100)}% | Push: ${ki.push}`, 745, 246, 11.5, CYAN, "center");
+      drawText(ki.desc, 745, 266, 10, WHITE, "center");
+
+      drawText(`Punch: ${previewPunch} (Act ${pi.act})`, 745, 294, 13.5, ORANGE, "center");
+      drawText(`Punch Mult: ${Math.round(pi.dmgMult * 100)}% | ${pi.desc}`, 745, 314, 10, WHITE, "center");
+
+      drawText(`Throw: ${previewThrow} (Act ${gi.act})`, 745, 344, 13.5, CYAN, "center");
+      drawText(`Throw Mult: ${Math.round(gi.dmgMult * 100)}% | ${gi.desc}`, 745, 364, 10, WHITE, "center");
+
+      drawText(`Equipped: ${gameData.equippedKick} | ${gameData.equippedPunch}`, 745, 405, 10.5, GREEN, "center");
+      drawText(`Equipped Throw: ${gameData.equippedThrow}`, 745, 426, 10.5, GOLD, "center");
+    } else if (settingsTab === "CHARACTERS") {
+      drawText("SHADOW FIGHTERS & TRAINING", 265, 96, 18, GOLD);
+      Object.entries(CHARACTERS).forEach(([cn, inf], idx) => {
+        const eq = gameData.equippedChar === cn, unl = gameData.unlockedChars.includes(cn);
+        drawButton({ x: 265, y: 122 + idx * 42, w: 320, h: 36 }, `${cn} ${eq ? "[EQ]" : (unl ? "" : `[LVL ${inf.unlockLvl}]`)}`, eq ? GOLD : (unl ? inf.band : "#666"), unl ? WHITE : "#999");
+      });
+      drawButton({ x: 265, y: 380, w: 320, h: 38 }, `Train +25 Max HP (100 Coins) [Bonus: +${gameData.maxHpBonus}]`, GREEN, GREEN);
+      drawButton({ x: 265, y: 424, w: 320, h: 38 }, `Buy Health Potion (60 Coins) [Owned: ${gameData.potions}]`, CYAN, CYAN);
+      const ci = CHARACTERS[previewChar];
+      fillRoundRect(605, 122, 285, 340, 12, SIDEBAR_BG, ci.band, 2);
+      drawText(previewChar, 747, 150, 17, GOLD, "center");
+      drawFighterModel(747, 305, 1.15, ci.color, ci.band, ci.aura, WEAPONS[gameData.equippedWeapon], true, false, false, 0, 0, false, "snap", 4);
+      drawText(ci.ability, 747, 342, 11, CYAN, "center");
+    } else if (settingsTab === "MAGIC") {
+      drawText("SHADOW MAGIC & POWERS (10 POWERS)", 260, 94, 17, PURPLE);
+      Object.entries(MAGICS).forEach(([mn, inf], idx) => {
+        const col = idx % 2, row = Math.floor(idx / 2);
+        const eq = gameData.equippedMagic === mn, unl = gameData.unlockedMagics.includes(mn);
+        drawButton({ x: 260 + col * 172, y: 118 + row * 46, w: 164, h: 38 }, `${mn} ${eq ? "[EQ]" : (unl ? "" : `L${inf.unlockLvl}`)}`, eq ? GOLD : (unl ? inf.color : "#666"), unl ? WHITE : "#999", [inf.icon, inf.color, "magic"]);
+      });
+      drawButton({ x: 265, y: 362, w: 325, h: 40 }, `Upgrade Magic +15 DMG (100 Coins) [Bonus: +${gameData.magicBonus}]`, PURPLE, CYAN);
+      const mi = MAGICS[previewMagic];
+      fillRoundRect(615, 118, 275, 284, 12, SIDEBAR_BG, mi.color, 2);
+      drawText(previewMagic, 752, 148, 16, GOLD, "center");
+      drawMagicIcon(mi.icon, mi.color, 752, 206, 26);
+      drawText(`Damage: ${mi.damage + gameData.magicBonus} | ${mi.effect}`, 752, 256, 13, CYAN, "center");
+      drawText(mi.desc, 752, 290, 10.5, WHITE, "center");
+    } else if (settingsTab === "CONTROLS") {
+      drawText("KEYBOARD & MOUSE CONTROLS (CLICK ANY ROW TO REBIND)", 265, 92, 15, CYAN);
+
+      KEYBIND_LABELS.forEach(([act, label], idx) => {
+        const isListening = listeningAction === act && listeningDevice === "KEY";
+        const r = { x: 265, y: 120 + idx * 34, w: 295, h: 29 };
+        drawButton(
+          r,
+          isListening ? `${label}: [PRESS ANY KEY...]` : `${label}: [${formatKeyCode(gameData.keybinds[act])}]`,
+          isListening ? GOLD : CYAN,
+          isListening ? GOLD : WHITE,
+          ["key", isListening ? GOLD : CYAN, "key"]
+        );
+      });
+
+      drawText("MOUSE BUTTONS (Punch / Kick / Magic)", 580, 96, 13.5, GOLD);
+      MOUSEBIND_LABELS.forEach(([act, label], idx) => {
+        const isListening = listeningAction === act && listeningDevice === "MOUSE";
+        const r = { x: 580, y: 120 + idx * 44, w: 310, h: 36 };
+        drawButton(
+          r,
+          isListening ? `${label}: [CLICK MOUSE BTN...]` : `${label}: [${formatMouseBtn(gameData.mousebinds[act])}]`,
+          isListening ? GOLD : ORANGE,
+          isListening ? GOLD : WHITE,
+          ["mouse", isListening ? GOLD : ORANGE, "mouse"]
+        );
+      });
+
+      drawButton({ x: 580, y: 356, w: 310, h: 36 }, "CLEAR MOUSE BINDS (NONE)", RED, RED);
+      drawText("Tip: Click a Mouse row & press Left, Middle, Right or Side button.", 580, 412, 10.5, WHITE);
+      drawButton({ x: 265, y: 444, w: 295, h: 38 }, "RESET DEFAULT KEY & MOUSE BINDS", GREEN, GREEN);
+    }
+  } else {
+    const active = !fightPaused;
+    if (active) {
+      crowdExcitement = Math.max(0, crowdExcitement - 0.012);
+      if (comboTimer > 0) { comboTimer--; if (comboTimer === 0) comboCount = 0; }
+      if (dotTimers.playerBleed > 0) { dotTimers.playerBleed--; if (dotTimers.playerBleed % 45 === 0) player.hp = Math.max(1, player.hp - 3); }
+      if (dotTimers.playerPoison > 0) { dotTimers.playerPoison--; if (dotTimers.playerPoison % 45 === 0) player.hp = Math.max(1, player.hp - 4); }
+      if (dotTimers.enemyBleed > 0) { dotTimers.enemyBleed--; if (dotTimers.enemyBleed % 40 === 0 && enemy.hp > 0) enemy.hp -= 5; }
+      if (dotTimers.enemyPoison > 0) { dotTimers.enemyPoison--; if (dotTimers.enemyPoison % 40 === 0 && enemy.hp > 0) enemy.hp -= 6; }
+      if (dotTimers.enemyWeak > 0) dotTimers.enemyWeak--;
+
+      if (netState.role === "CLIENT" && battleMode === "PVP") {
+        netState.syncTick++;
+        if (netState.syncTick % 2 === 0) {
+          sendNetData({ type: "CLIENT_INPUT", input: { left: !!keys[kb.left] || mIn.left, right: !!keys[kb.right] || mIn.right, jump: !!keys[kb.jump] || mIn.jump, block: !!keys[kb.block] || mIn.block } });
+        }
+      } else {
+        player.movePlayer(keys, mIn);
+        player.applyPhysics();
+        if (battleMode === "PVP") {
+          enemy.movePlayer(keys, { left: false, right: false, jump: false, block: false });
+          enemy.applyPhysics();
+        } else if (battleMode !== "TRAINING") {
+          enemy.updateAI(player, projectiles);
+          enemy.applyPhysics();
+          if (enemy2 && enemy2.hp > 0) {
+            enemy2.updateAI(player, projectiles);
+            enemy2.applyPhysics();
+          }
+        } else {
+          enemy.applyPhysics();
+        }
+      }
+      if (battleMode === "CITADEL" && !midEnemySpawned && enemy.hp > 0 && enemy.hp <= enemy.maxHp * 0.5) {
+        midEnemySpawned = true;
+        enemy2 = new Fighter(710, GROUND_Y - 105, false, false, enemy.scale * 0.92);
+        bannerMsg = "SECOND CITADEL GUARD APPEARED!"; bannerTimer = 65;
+      }
+      if (!(netState.role === "CLIENT" && battleMode === "PVP")) {
+        for (let i = projectiles.length - 1; i >= 0; i--) {
+          const p = projectiles[i]; p.update();
+          const targets = getActiveEnemies();
+          let hit = false;
+          if (p.isPlayerMagic) {
+            for (const t of targets) {
+              if (rectsCollide(p, t)) {
+                const tierMult = getCurrentStyleTier().mult;
+                const finalDmg = Math.floor(p.damage * tierMult);
+                t.takeDamage(finalDmg, "body");
+                if (p.kind === "throw" && p.info && p.info.effect) applyEquipmentEffect(t, p.info.effect, finalDmg);
+                if (p.kind === "throw" && p.info && p.info.effect === "Time Bomb") applyEquipmentEffect(t, "Time Bomb", finalDmg);
+                if (p.kind === "magic" && player.magicInfo && player.magicInfo.effect) applyEquipmentEffect(t, player.magicInfo.effect, finalDmg);
+                hit = true; break;
+              }
+            }
+          } else if (rectsCollide(p, player)) {
+            player.takeDamage(p.damage, "body");
+            if (p.kind === "throw" && p.info && p.info.effect) applyEquipmentEffect(player, p.info.effect, p.damage);
+            hit = true;
+          }
+          if (hit || p.x < -40 || p.x > WIDTH + 40) projectiles.splice(i, 1);
+        }
+      }
+
+      if (enemy.hp <= 0 && (!enemy2 || enemy2.hp <= 0)) {
+        if (battleMode === "TRAINING") {
+          enemy.hp = enemy.maxHp; enemy.x = 600;
+        } else if (battleMode === "PVP") {
+          p1Wins++;
+          if (p1Wins >= 2) {
+            bannerMsg = netState.role === "HOST" ? "YOU WON THE 2-LAP MATCH!" : "P2 WON THE 2-LAP MATCH!";
+            bannerTimer = 85; p1Wins = 0; p2Wins = 0;
+          } else {
+            bannerMsg = `LAP WON (${p1Wins}/2) — NEXT LAP!`; bannerTimer = 65;
+          }
+          player.x = 290; player.y = GROUND_Y - 105; player.resetStats();
+          enemy.x = 600; enemy.y = GROUND_Y - 105; enemy.resetStats();
+          projectiles = []; activeMagicEffects = [];
+        } else if (battleMode === "CITADEL") {
+          const reward = 90 + citadelRound * 20;
+          gameData.coins += reward; gameData.xp += 45;
+          let leveledUp = false;
+          while (gameData.xp >= 100) { gameData.xp -= 100; gameData.level++; leveledUp = true; }
+          if (leveledUp) syncLevelUnlocks(true);
+          saveGameProgress();
+          sfx.win();
+          if (citadelRound < 10) {
+            citadelRound++;
+            bannerMsg = `CITADEL ROUND ${citadelRound - 1} CLEARED! +${reward} COINS`; bannerTimer = 80;
+            enemy2 = null; midEnemySpawned = false; combatEngaged = false;
+            player.x = 290; player.y = GROUND_Y - 105; player.hp = Math.min(player.maxHp, player.hp + 35);
+            enemy = new Fighter(600, GROUND_Y - 105, false); projectiles = []; activeMagicEffects = [];
+          } else {
+            bannerMsg = `TITAN'S CITADEL CONQUERED! +${reward} COINS`; bannerTimer = 95;
+            citadelRound = 1; enemy2 = null; midEnemySpawned = false; combatEngaged = false;
+            screenState = "SETTINGS"; settingsTab = "MISSIONS"; fightPaused = true;
+          }
+        } else {
+          const curAct = getCurrentAct();
+          const spec = getCurrentStageEnemySpec(curAct.id);
+          const coinReward = spec.isBoss ? (180 + curAct.id * 50) : (65 + spec.stepIndex * 20 + curAct.id * 15);
+          gameData.coins += coinReward;
+          gameData.guardExp[curAct.id] = (gameData.guardExp[curAct.id] || 0) + (spec.expGain || 60);
+          gameData.xp += spec.isBoss ? 75 : 40;
+          let leveledUp = false;
+          while (gameData.xp >= 100) { gameData.xp -= 100; gameData.level++; leveledUp = true; }
+          const unlockedList = leveledUp ? syncLevelUnlocks(true) : [];
+
+          const curProg = gameData.actProgress[curAct.id] || 0;
+          if (curProg === spec.stepIndex) {
+            gameData.actProgress[curAct.id] = Math.min(5, curProg + 1);
+            if (!spec.isBoss) gameData.actSelected[curAct.id] = Math.min(4, curProg + 1);
+          }
+
+          let actCleared = false;
+          if (spec.isBoss) {
+            actCleared = true;
+            const nextActId = curAct.id + 1;
+            if (nextActId <= 3 && !gameData.unlockedActs.includes(nextActId)) {
+              gameData.unlockedActs.push(nextActId);
+            }
+          }
+
+          lastLevelUpSummary = leveledUp
+            ? `LVL ${gameData.level}! ${unlockedList.slice(0, 2).join(", ") || "Stats Up"}`
+            : `Act ${curAct.id} G-EXP: ${gameData.guardExp[curAct.id]} (+${spec.expGain})`;
+
+          saveGameProgress();
+          sfx.win();
+          enemy2 = null; midEnemySpawned = false; combatEngaged = false;
+          screenState = "MAP"; fightPaused = true;
+          bannerMsg = actCleared
+            ? `${spec.name} DEFEATED! +${coinReward} COINS & +${spec.expGain} G-EXP!`
+            : `${spec.name} DEFEATED! +${coinReward} COINS & +${spec.expGain} G-EXP!`;
+          bannerTimer = 85;
+        }
+      } else if (player.hp <= 0) {
+        if (battleMode === "PVP") {
+          p2Wins++;
+          if (p2Wins >= 2) {
+            bannerMsg = netState.role === "HOST" ? "P2 WON THE 2-LAP MATCH!" : "YOU WON THE 2-LAP MATCH!";
+            bannerTimer = 85; p1Wins = 0; p2Wins = 0;
+          } else {
+            bannerMsg = `P2 WON LAP (${p2Wins}/2) — NEXT LAP!`; bannerTimer = 65;
+          }
+          player.x = 290; player.y = GROUND_Y - 105; player.resetStats();
+          enemy.x = 600; enemy.y = GROUND_Y - 105; enemy.resetStats();
+          projectiles = []; activeMagicEffects = [];
+        } else {
+          combatEngaged = false;
+          screenState = "MAP"; fightPaused = true; enemy2 = null; midEnemySpawned = false;
+          bannerMsg = currentEnemyOverpowered ? "GUARD TOO STRONG! BUILD G-EXP & GEAR FIRST!" : "DEFEATED! RETRY ON WORLD MAP!";
+          bannerTimer = 75;
+        }
+      }
+      if (netState.role === "HOST" && battleMode === "PVP") {
+        netState.syncTick++;
+        if (netState.syncTick % 2 === 0) {
+          sendNetData({
+            type: "STATE_SYNC", bgIdx: currentBgIdx, weatherIndex, combatEngaged,
+            p1: { x: player.x, y: player.y, hp: player.hp, maxHp: player.maxHp, magicEnergy: player.magicEnergy, facingRight: player.facingRight, isAttacking: player.isAttacking, isKicking: player.isKicking, isBlocking: player.isBlocking, walkCycle: player.walkCycle },
+            p2: { x: enemy.x, y: enemy.y, hp: enemy.hp, maxHp: enemy.maxHp, magicEnergy: enemy.magicEnergy, facingRight: enemy.facingRight, isAttacking: enemy.isAttacking, isKicking: enemy.isKicking, isBlocking: enemy.isBlocking, walkCycle: enemy.walkCycle },
+            p1Wins, p2Wins, bannerMsg, bannerTimer
+          });
+        }
+      }
+    }
+
+    drawArenaBackground(battleMode, active);
+    if (battleMode !== "TRAINING") drawMoonAndBats(WIDTH - 115, 118, 30);
+
+    // Background spectators watching the fighters
+    drawBackgroundSpectators(active);
+
+    if (battleMode !== "TRAINING" && battleMode !== "CITADEL") {
+      drawTwoArenaTreesAndFallingLeaves(active);
+    }
+
+    ctx.fillStyle = battleMode === "TRAINING" ? "#2a3846" : (battleMode === "CITADEL" ? "#1d102e" : "#221014");
+    ctx.fillRect(0, GROUND_Y, WIDTH, HEIGHT - GROUND_Y);
+    ctx.strokeStyle = battleMode === "CITADEL" ? PURPLE : GOLD; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(0, GROUND_Y); ctx.lineTo(WIDTH, GROUND_Y); ctx.stroke();
+
+    drawWeatherEffects(active);
+
+    const pLbl = battleMode === "PVP" ? (netState.role === "CLIENT" ? "P2 (YOU)" : "P1 (YOU)") : `${gameData.equippedChar} (LVL ${gameData.level})`;
+    const eLbl = battleMode === "PVP" ? (netState.role === "CLIENT" ? "P1 (HOST)" : "P2 (FRIEND)") : (battleMode === "CITADEL" ? `CITADEL GUARD R${citadelRound}` : getCurrentStageEnemySpec().name);
+    player.draw(pLbl);
+    if (enemy && enemy.hp > 0) enemy.draw(eLbl);
+    if (enemy2 && enemy2.hp > 0) enemy2.draw("CITADEL GUARD II");
+    projectiles.forEach(p => p.draw());
+    updateAndDrawMagicEffects(getActiveEnemies());
+    for (let i = sparks.length - 1; i >= 0; i--) {
+      const s = sparks[i];
+      ctx.fillStyle = s.col; ctx.fillRect(s.x - 3, s.y - 3, 6, 6);
+      if (active) { s.x += s.vx; s.y += s.vy; s.life--; if (s.life <= 0) sparks.splice(i, 1); }
+    }
+
+    fillRoundRect(20, 20, 260, 24, 6, "#282c38", WHITE, 2);
+    fillRoundRect(22, 22, Math.max(0, (player.hp / Math.max(1, player.maxHp)) * 256), 20, 4, GREEN);
+    drawText(`HP ${Math.max(0, player.hp)}/${player.maxHp}`, 28, 32, 13, WHITE);
+    fillRoundRect(20, 50, 200, 16, 5, "#282c38", WHITE, 2);
+    fillRoundRect(22, 52, Math.max(0, (player.magicEnergy / 100) * 196), 12, 3, player.magicEnergy >= 100 ? GOLD : BLUE);
+    drawText(player.magicEnergy >= 100 ? `MAGIC READY (${formatKeyCode(kb.magic)})!` : `Magic ${player.magicEnergy}%`, 24, 58, 10, WHITE);
+
+    // Style Variety Meter (Passive -> Hard -> Brutal -> Aggressive -> Crazy -> Fantastic)
+    const curStyle = getCurrentStyleTier();
+    const stylePct = Math.min(1, styleScore / 175);
+    fillRoundRect(20, 74, 230, 28, 6, "rgba(18, 20, 28, 0.85)", curStyle.color, 2);
+    drawText(`${curStyle.name}`, 28, 84, 12, curStyle.color);
+    drawText(`x${curStyle.mult.toFixed(2)}`, 242, 84, 11, GOLD, "right");
+    fillRoundRect(28, 94, 214, 5, 2, "#2a2f3d");
+    fillRoundRect(28, 94, Math.max(4, stylePct * 214), 5, 2, curStyle.color);
+
+    if (enemy && enemy.hp > 0) {
+      fillRoundRect(WIDTH - 280, 20, 260, 24, 6, "#282c38", WHITE, 2);
+      const ew = Math.max(0, (enemy.hp / Math.max(1, enemy.maxHp)) * 256);
+      fillRoundRect(WIDTH - 278 + (256 - ew), 22, ew, 20, 4, RED);
+      drawText(`${Math.max(0, enemy.hp)}/${enemy.maxHp}`, WIDTH - 28, 32, 13, WHITE, "right");
+    }
+    if (enemy2 && enemy2.hp > 0) {
+      fillRoundRect(WIDTH - 220, 50, 200, 14, 5, "#282c38", ORANGE, 1.5);
+      const e2w = Math.max(0, (enemy2.hp / Math.max(1, enemy2.maxHp)) * 196);
+      fillRoundRect(WIDTH - 218 + (196 - e2w), 52, e2w, 10, 3, ORANGE);
+    }
+
+    if (comboCount >= 2 && comboTimer > 0) {
+      drawText(`${comboCount} HIT COMBO!`, WIDTH / 2, 115, 22, GOLD, "center");
+    }
+
+    if (battleMode === "PVP") {
+      drawText(`MATCH SCORE: ${p1Wins} - ${p2Wins} (First to 2)`, WIDTH / 2, 82, 14, CYAN, "center");
+    } else if (battleMode === "CITADEL") {
+      drawText(`TITAN'S CITADEL — ROUND ${citadelRound}/10 | Coins: ${gameData.coins}`, WIDTH / 2, 82, 13, PURPLE, "center");
+    } else {
+      const curAct = getCurrentAct();
+      const spec = getCurrentStageEnemySpec(curAct.id);
+      drawText(`${curAct.actLabel}: ${spec.title} | G-EXP: ${gameData.guardExp[curAct.id] || 0}/${spec.reqExp} | Coins: ${gameData.coins}`, WIDTH / 2, 82, 12.5, GOLD, "center");
+    }
+
+    if (!combatEngaged && !fightPaused) {
+      drawText(`ATTACK (${formatKeyCode(kb.attack)} / J / ${formatKeyCode(kb.kick)}) TO ENGAGE ENEMY`, WIDTH / 2, 104, 13, CYAN, "center");
+    }
+
+    drawButton(potionBtn, `Potion (${gameData.potions}) [${formatKeyCode(kb.potion)}]`, GREEN, GREEN);
+    drawButton(throwBtn, `${gameData.equippedThrowable} [${formatKeyCode(kb.throwWep)}]`, PURPLE, CYAN, [player.throwInfo.icon, player.throwInfo.color, "throw"]);
+    drawButton(punchBtn, `${gameData.equippedPunch} [J]`, ORANGE, WHITE, ["punch", player.punchInfo.color, "punch"]);
+    drawButton(kickBtn, `${gameData.equippedKick} [${formatKeyCode(kb.kick)}]`, GOLD, WHITE, ["kick", player.kickInfo.color, "kick"]);
+
+    drawButton(gearBtn, "MENU", GOLD, GOLD);
+    drawButton(mapTopBtn, "MAP", CYAN, CYAN);
+    drawButton(pauseBtn, fightPaused ? "PLAY" : "II", GREEN, GREEN);
+    drawButton(soundBtn, soundMuted ? "MUTE" : "SFX", soundMuted ? RED : CYAN, soundMuted ? RED : CYAN);
+    drawButton(weatherBtn, WEATHER_MODES[weatherIndex], CYAN, CYAN);
+    drawButton(bgNextBtn, battleMode === "CITADEL" ? `C${currentCitadelBgIdx + 1}` : `BG${currentBgIdx + 1}`, ORANGE, GOLD);
+
+    if (gameData.showMousePad && !fightPaused) {
+      mouseBtns.forEach(b => {
+        const isHeld = (mousePressed && pointInRect(mousePos.x, mousePos.y, b.rect)) ||
+          (b.key === "left" && !!keys[kb.left]) ||
+          (b.key === "right" && !!keys[kb.right]) ||
+          (b.key === "jump" && !!keys[kb.jump]) ||
+          (b.key === "block" && (!!keys[kb.block] || mIn.block)) ||
+          (b.key === "punch" && !!keys["KeyJ"]) ||
+          (b.key === "kick" && !!keys[kb.kick]) ||
+          (b.key === "attack" && !!keys[kb.attack]) ||
+          (b.key === "magic" && !!keys[kb.magic]);
+        fillRoundRect(b.rect.x, b.rect.y, b.rect.w, b.rect.h, 8, isHeld ? b.col : "rgba(25, 28, 38, 0.85)", b.col, 2);
+        drawText(b.label, b.rect.x + b.rect.w / 2, b.rect.y + b.rect.h / 2, 11, isHeld ? BLACK : b.col, "center");
+      });
+    }
+
+    if (bannerTimer > 0 && bannerMsg) {
+      bannerTimer--;
+      fillRoundRect(WIDTH / 2 - 280, 148, 560, 42, 10, "rgba(15, 16, 24, 0.9)", GOLD, 2);
+      drawText(bannerMsg, WIDTH / 2, 169, 15, GOLD, "center");
+    }
+
+    if (fightPaused) {
+      ctx.fillStyle = "rgba(0, 0, 0, 0.55)"; ctx.fillRect(0, 0, WIDTH, HEIGHT);
+      fillRoundRect(readyFightBtn.x, readyFightBtn.y, readyFightBtn.w, readyFightBtn.h, 14, BLOOD_RED, GOLD, 3);
+      drawText("READY - FIGHT!", readyFightBtn.x + readyFightBtn.w / 2, readyFightBtn.y + 32, 26, GOLD, "center");
+    }
+  }
+  requestAnimationFrame(renderFrame);
+}
+
+renderFrame();
+</script>
+</body>
+</html>
