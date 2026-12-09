@@ -66,6 +66,13 @@ const WHITE = "#ffffff", BLACK = "#0c0c10", SIDEBAR_BG = "#161820", PANEL_BG = "
 const CARD_BG = "#2e3342", HOVER_BG = "#444c60", RED = "#dc2828", BLOOD_RED = "#a5141e";
 const BLUE = "#1e90ff", CYAN = "#00dcff", PURPLE = "#a020f0", GOLD = "#ffc800", GREEN = "#28c850", ORANGE = "#ff6e14";
 
+// Difficulty tuning (higher = harder enemies)
+const DIFF = { hp: 4.0, dmg: 1.5, citHp: 3.2, citDmg: 1.4, capNormal: 0.09, capBoss: 0.06 };
+// No one-shot kills: a single hit can only take a small % of an enemy's max HP
+function capEnemyDamage(t, d) {
+  if (!t || t.isPlayer || t.isP2 || battleMode === "TRAINING" || battleMode === "PVP") return d;
+  return Math.min(d, Math.max(5, Math.ceil(t.maxHp * (t.bossIdentity ? DIFF.capBoss : DIFF.capNormal))));
+}
 const SAVE_STORAGE_KEY = "shadow_fight_titans_arena_save_v6";
 
 // Web Audio Engine: SFX + Multi-Track Music + Rain, Wind & Thunder
@@ -729,7 +736,7 @@ function applyEquipmentEffect(target, effectName, baseDmg) {
     setTimeout(() => {
       if (screenState === "BATTLE" && target && target.hp > 0) {
         const blastDmg = Math.max(12, Math.floor(baseDmg * 0.55));
-        target.hp -= blastDmg;
+        target.hp -= capEnemyDamage(target, blastDmg);
         spawnSpark(bx, by, ORANGE);
         sfx.clubHit();
       }
@@ -831,10 +838,10 @@ function getNodeLockInfo(act, idx) {
   const spec = getCurrentStageEnemySpec(act.id, idx);
   const gate = getStageGateStatus(spec);
   const seqLocked = idx > prog;
-  const locked = seqLocked || !gate.ready;
+  const locked = seqLocked;
   let reason = "";
-  if (seqLocked) reason = idx === 4 ? "Clear Guard 1-4 first to unlock Lynx!" : `Clear Guard ${idx} first!`;
-  else if (!gate.ready) reason = `LOCKED: need ${gate.missing.join(", ")}`;
+  if (seqLocked) reason = idx === 4 ? `Clear Guard 1-4 first to unlock ${act.bossName}!` : `Clear Guard ${idx} first!`;
+  else if (!gate.ready) reason = `Tip: missing ${gate.missing.join(", ")} (harder fight)`;
   return { locked, seqLocked, gate, spec, reason };
 }
 
@@ -1669,7 +1676,7 @@ class Fighter {
     this.facingRight = isPlayer; this.velY = 0; this.isJumping = false; this.isBlocking = false;
     this.attackCooldown = 0; this.throwCooldown = 0; this.isAttacking = false; this.isKicking = false;
     this.kickStyle = "snap"; this.punchStyle = "straight"; this.isThrowingPose = false;
-    this.hitFlash = 0; this.walkCycle = 0; this.scale = 1.0; this.rootTimer = 0;
+    this.hitFlash = 0; this.hurtCd = 0; this.walkCycle = 0; this.scale = 1.0; this.rootTimer = 0;
     this.appearanceTier = 1; this.isRobot = false; this.bossIdentity = "";
     this.resetStats();
   }
@@ -1722,11 +1729,11 @@ class Fighter {
     } else if (battleMode === "CITADEL") {
       const s = citadelRound;
       this.scale = this.customScale || (1.0 + s * 0.03);
-      this.maxHp = 85 + s * 32; this.hp = this.maxHp;
+      this.maxHp = Math.floor((85 + s * 32) * DIFF.citHp); this.hp = this.maxHp;
       this.speed = Math.min(8.5, 3.6 + s * 0.35);
       this.cdMult = 1.0; this.blockReduce = 0.22; this.helmDef = 0.15; this.bodyDef = 0.15;
       this.helmInfo = HELMETS["Light Helmet"]; this.armorInfo = ARMORS["Cloth"];
-      this.damage = 12 + s * 4; this.kickDamage = 14 + s * 4; this.punchDamage = 11 + s * 3; this.grappleDamage = 18 + s * 5;
+      this.damage = Math.floor((12 + s * 4) * DIFF.citDmg); this.kickDamage = Math.floor((14 + s * 4) * DIFF.citDmg); this.punchDamage = Math.floor((11 + s * 3) * DIFF.citDmg); this.grappleDamage = Math.floor((18 + s * 5) * DIFF.citDmg);
       this.kickInfo = KICKS["Roundhouse Kick"]; this.punchInfo = PUNCHES["Strong Punch"]; this.grappleInfo = THROWS["Suplex"];
       this.wepRange = Math.floor(75 * this.scale);
       this.wepInfo = s >= 7 ? WEAPONS["Titan Giant Cleaver"] : WEAPONS["Golden Katana"];
@@ -1739,14 +1746,14 @@ class Fighter {
       const spec = getCurrentStageEnemySpec();
       const gate = getStageGateStatus(spec);
       currentEnemyOverpowered = false;
-      const hpMult = gate.ready ? 1.0 : 2.55;
-      const dmgMult = gate.ready ? 1.0 : 2.15;
-      const spdMult = gate.ready ? 1.0 : 1.32;
+      const hpMult = (gate.ready ? 1.0 : 1.35) * DIFF.hp;
+      const dmgMult = (gate.ready ? 1.0 : 1.2) * DIFF.dmg;
+      const spdMult = gate.ready ? 1.0 : 1.1;
 
       this.scale = this.customScale || (spec.scale * (gate.ready ? 1.0 : 1.12));
       this.maxHp = Math.floor(spec.hp * hpMult); this.hp = this.maxHp;
       this.speed = (spec.isBoss ? (spec.name === "TITAN" ? 4.4 : 6.4) : (3.6 + spec.stepIndex * 0.45)) * spdMult;
-      this.cdMult = gate.ready ? (spec.isBoss ? 0.92 : 1.05) : 0.72;
+      this.cdMult = gate.ready ? (spec.isBoss ? 0.8 : 0.95) : 0.75;
       this.blockReduce = gate.ready ? (spec.name === "TITAN" ? 0.14 : 0.22) : 0.08;
       this.helmDef = 0.1; this.bodyDef = 0.1;
       this.helmInfo = HELMETS["Light Helmet"]; this.armorInfo = ARMORS["Cloth"];
@@ -1858,7 +1865,10 @@ class Fighter {
     }
     if (this.rootTimer > 0) return;
     const d = t.centerX - this.centerX; this.facingRight = d > 0;
-    const agg = currentEnemyOverpowered ? 11 : (this.bossIdentity ? 16 : 28);
+    const threatened = (t.isAttacking || t.isKicking) && Math.abs(d) < 125;
+    if (threatened && Math.random() < 0.3) this.isBlocking = true;
+    else if (!threatened && this.isBlocking && Math.random() < 0.08) this.isBlocking = false;
+    const agg = currentEnemyOverpowered ? 8 : (this.bossIdentity ? 9 : 16);
     const desiredRange = this.wepInfo && this.wepInfo.type === "slingshot" ? 135 : this.wepRange - 8;
     if (Math.abs(d) > desiredRange) {
       this.isBlocking = false; this.x += d > 0 ? this.speed : -this.speed; this.walkCycle++;
@@ -1871,7 +1881,7 @@ class Fighter {
       if (Math.abs(d) < 68 && roll < 0.18) this.throwOrGrapple(t, projList);
       else if (Math.abs(d) < 82 && roll < 0.52) this.kick(t);
       else this.attack(t, projList);
-    } else if (Math.floor(Math.random() * 38) === 0) {
+    } else if (Math.floor(Math.random() * 22) === 0) {
       this.isBlocking = true;
     }
     if (!this.isRobot && !this.isJumping && Math.floor(Math.random() * 115) === 0) { this.velY = -15; this.isJumping = true; }
@@ -1916,8 +1926,10 @@ class Fighter {
     }
     if (this.throwCooldown > 0) this.throwCooldown--;
     if (this.hitFlash > 0) this.hitFlash--;
+    if (this.hurtCd > 0) this.hurtCd--;
   }
   takeDamage(a, hitZone = "body") {
+    if (!this.isPlayer && !this.isP2 && this.hurtCd > 0 && !this.isBlocking) return; // brief invulnerability: no multi-hit chain kills
     if (this.isPlayer) {
       if (this.helmInfo && this.helmInfo.effect === "Absorb Damage" && Math.random() < 0.22) {
         sfx.block(); spawnSpark(this.centerX, this.y + 15, GOLD); return;
@@ -1943,6 +1955,8 @@ class Fighter {
       } else if (!this.isPlayer && dotTimers.enemyWeak > 0) {
         finalDmg = Math.max(2, Math.floor(finalDmg * 0.45));
       }
+      finalDmg = capEnemyDamage(this, finalDmg);
+      if (!this.isPlayer && !this.isP2 && battleMode !== "TRAINING" && battleMode !== "PVP") this.hurtCd = 10;
       this.hp -= finalDmg; this.hitFlash = 6;
       sfx.hit(comboCount); spawnSpark(this.centerX, this.centerY, RED);
     }
@@ -2614,8 +2628,8 @@ function drawParchmentWorldMap() {
 
   drawText(`Guard EXP: ${curGate.curExp} / ${curGate.reqExp} (+${enemySpec.expGain} win)`, panelX + panelW / 2, 270, 11.5, curGate.expMet ? "#145a32" : "#8f1111", "center");
 
-  const reqLine1 = `Req Wep: ${enemySpec.reqWeapon || "None"} ${curGate.wepMet ? "[OK]" : "[LOCK]"}`;
-  const reqLine2 = `Req Helm: ${enemySpec.reqHelm || "None"} ${curGate.helmMet ? "[OK]" : "[LOCK]"} | Mag: ${enemySpec.reqMagic || "None"} ${curGate.magicMet ? "[OK]" : "[LOCK]"}`;
+  const reqLine1 = `Req Wep: ${enemySpec.reqWeapon || "None"} ${curGate.wepMet ? "[OK]" : "[NEED]"}`;
+  const reqLine2 = `Req Helm: ${enemySpec.reqHelm || "None"} ${curGate.helmMet ? "[OK]" : "[NEED]"} | Mag: ${enemySpec.reqMagic || "None"} ${curGate.magicMet ? "[OK]" : "[NEED]"}`;
   drawText(reqLine1, panelX + panelW / 2, 290, 10.5, curGate.wepMet ? "#145a32" : "#8f1111", "center");
   drawText(reqLine2, panelX + panelW / 2, 307, 9.5, (curGate.helmMet && curGate.magicMet) ? "#145a32" : "#8f1111", "center");
 
@@ -3447,6 +3461,7 @@ function updateJoyFromPoint(p) {
 }
 canvas.addEventListener("touchstart", e => {
   initAudio();
+  if (cutscene) { e.preventDefault(); endCutscene(); return; }
   if (isMobileMode()) tryGoFullscreen();
   let handled = false;
   for (const t of e.changedTouches) {
@@ -3576,6 +3591,7 @@ function drawMobileControls() {
 window.addEventListener("keydown", e => {
   if (document.activeElement === roomInputEl) return;
   initAudio();
+  if (cutscene) { e.preventDefault(); endCutscene(); return; }
 
   if (listeningAction && listeningDevice === "KEY") {
     e.preventDefault();
@@ -3652,6 +3668,7 @@ canvas.addEventListener("auxclick", e => { if (e.button === 1) e.preventDefault(
 
 canvas.addEventListener("mousedown", e => {
   initAudio();
+  if (cutscene) { endCutscene(); return; }
   activeMouseButtons.add(e.button);
   if (e.button === 0) mousePressed = true;
 
@@ -3982,8 +3999,119 @@ window.addEventListener("blur", () => {
 window.addEventListener("resize", updateRoomInputVisibility);
 window.addEventListener("beforeunload", saveGameProgress);
 
+// ===================== COMPLETE CUTSCENE (custom mp4 OR built-in animated cinematic) =====================
+let cutscene = null;
+const cutVideos = {};
+["mission", "act"].forEach(k => {
+  const v = document.createElement("video");
+  v.preload = "metadata"; v.playsInline = true;
+  v.setAttribute("playsinline", ""); v.setAttribute("webkit-playsinline", "");
+  v.style.cssText = "position:fixed;z-index:40;background:#000;object-fit:contain;display:none;";
+  v._ok = false;
+  v.addEventListener("loadedmetadata", () => { v._ok = true; });
+  v.addEventListener("error", () => { v._ok = false; });
+  v.src = k === "act" ? "act_complete.mp4" : "complete.mp4";
+  cutVideos[k] = v;
+});
+function positionCutVideo(v) {
+  const r = canvas.getBoundingClientRect();
+  v.style.left = r.left + "px"; v.style.top = r.top + "px"; v.style.width = r.width + "px"; v.style.height = r.height + "px";
+}
+function startCutscene(kind, title, sub) {
+  stopShadowBgm();
+  let vid = cutVideos[kind];
+  if (!(vid && vid._ok)) vid = (kind === "act" && cutVideos.mission._ok) ? cutVideos.mission : (cutVideos[kind] && cutVideos[kind]._ok ? cutVideos[kind] : null);
+  cutscene = { kind, title, sub, t: 0, dur: kind === "act" ? 330 : 240, vid, parts: [] };
+  if (vid) {
+    positionCutVideo(vid); document.body.appendChild(vid); vid.style.display = "block";
+    try { vid.currentTime = 0; } catch (_) {}
+    vid.muted = false;
+    vid.onended = endCutscene; vid.onclick = endCutscene;
+    vid.ontouchstart = e => { e.preventDefault(); endCutscene(); };
+    const pr = vid.play();
+    if (pr && pr.catch) pr.catch(() => {
+      vid.muted = true;
+      const p2 = vid.play();
+      if (p2 && p2.catch) p2.catch(() => { if (cutscene) cutscene.vid = null; vid.style.display = "none"; });
+    });
+  } else {
+    sfx.win(); setTimeout(() => sfx.crowdCheer(), 300);
+  }
+}
+function endCutscene() {
+  if (!cutscene) return;
+  const v = cutscene.vid;
+  if (v) { try { v.pause(); } catch (_) {} v.style.display = "none"; if (v.parentNode) v.parentNode.removeChild(v); }
+  cutscene = null;
+  syncMusic(true);
+}
+function drawCutscene() {
+  const c = cutscene; c.t++;
+  if (c.vid) { ctx.fillStyle = "#000"; ctx.fillRect(0, 0, WIDTH, HEIGHT); positionCutVideo(c.vid); return; }
+  const t = c.t, dur = c.dur;
+  const bg = ctx.createLinearGradient(0, 0, 0, HEIGHT);
+  bg.addColorStop(0, "#1a0b2e"); bg.addColorStop(0.6, "#5a1a2a"); bg.addColorStop(1, "#12060a");
+  ctx.fillStyle = bg; ctx.fillRect(0, 0, WIDTH, HEIGHT);
+  const sunR = 150 * (1 + Math.sin(t * 0.05) * 0.03);
+  const sg = ctx.createRadialGradient(WIDTH / 2, 250, 10, WIDTH / 2, 250, sunR * 1.5);
+  sg.addColorStop(0, "rgba(255,220,120,0.95)"); sg.addColorStop(0.45, "rgba(255,120,40,0.55)"); sg.addColorStop(1, "rgba(255,60,40,0)");
+  ctx.fillStyle = sg; ctx.beginPath(); ctx.arc(WIDTH / 2, 250, sunR * 1.5, 0, Math.PI * 2); ctx.fill();
+  ctx.save(); ctx.translate(WIDTH / 2, 250); ctx.rotate(t * 0.004);
+  for (let i = 0; i < 16; i++) {
+    ctx.rotate(Math.PI * 2 / 16); ctx.fillStyle = "rgba(255, 210, 120, 0.09)";
+    ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(-28, -620); ctx.lineTo(28, -620); ctx.closePath(); ctx.fill();
+  }
+  ctx.restore();
+  const gg = ctx.createLinearGradient(0, GROUND_Y, 0, HEIGHT); gg.addColorStop(0, "#3a1a22"); gg.addColorStop(1, "#0b0508");
+  ctx.fillStyle = gg; ctx.fillRect(0, GROUND_Y, WIDTH, HEIGHT - GROUND_Y);
+  ctx.save(); ctx.shadowColor = GOLD; ctx.shadowBlur = 14; ctx.strokeStyle = GOLD; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(0, GROUND_Y); ctx.lineTo(WIDTH, GROUND_Y); ctx.stroke(); ctx.restore();
+
+  // fireworks
+  if (t % 14 === 0 && t < dur - 40) {
+    const fx = 120 + Math.random() * 680, fy = 90 + Math.random() * 140, fc = [GOLD, CYAN, RED, GREEN, PURPLE, ORANGE][Math.floor(Math.random() * 6)];
+    for (let i = 0; i < 26; i++) { const a = Math.PI * 2 * i / 26, sp = 2 + Math.random() * 3; c.parts.push({ x: fx, y: fy, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 46, col: fc }); }
+    playNoiseBurst(900, 1.5, 0.12, 0.05, "bandpass");
+  }
+  for (let i = c.parts.length - 1; i >= 0; i--) {
+    const q = c.parts[i]; q.x += q.vx; q.y += q.vy; q.vy += 0.07; q.vx *= 0.985; q.life--;
+    ctx.save(); ctx.globalAlpha = Math.max(0, q.life / 46); ctx.shadowColor = q.col; ctx.shadowBlur = 10; ctx.fillStyle = q.col; ctx.fillRect(q.x - 2, q.y - 2, 4, 4); ctx.restore();
+    if (q.life <= 0) c.parts.splice(i, 1);
+  }
+
+  // hero
+  const ch = CHARACTERS[gameData.equippedChar] || CHARACTERS["Shadow Novice"];
+  const wp = WEAPONS[gameData.equippedWeapon] || WEAPONS["Knife"];
+  const zoom = 1.45 + t * 0.0009;
+  drawFighterModel(WIDTH / 2, GROUND_Y + 12, zoom, ch.color, ch.band, ch.aura || GOLD, wp, true, (t % 100) < 28, false, 0, 0, false, "snap", 4, false, false, null, null, "straight", false, false);
+
+  // cinematic bars
+  const bar = 46 * Math.min(1, t / 25);
+  ctx.fillStyle = "#000"; ctx.fillRect(0, 0, WIDTH, bar); ctx.fillRect(0, HEIGHT - bar, WIDTH, bar);
+
+  // title
+  const ta = Math.max(0, Math.min(1, (t - 30) / 22)), te = 1 - Math.pow(1 - ta, 3);
+  if (ta > 0) {
+    ctx.save(); ctx.globalAlpha = ta; ctx.translate(WIDTH / 2, 118 - (1 - te) * 24);
+    ctx.shadowColor = GOLD; ctx.shadowBlur = 26; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.font = "bold 58px 'Segoe UI', Arial, sans-serif"; ctx.lineWidth = 8; ctx.strokeStyle = "#000"; ctx.strokeText(c.title, 0, 0);
+    const tg = ctx.createLinearGradient(0, -28, 0, 28); tg.addColorStop(0, "#fff7b0"); tg.addColorStop(1, "#ffa800");
+    ctx.fillStyle = tg; ctx.fillText(c.title, 0, 0); ctx.shadowBlur = 0;
+    (c.sub || "").split("|").forEach((ln, i) => {
+      ctx.font = `bold ${i === 0 ? 20 : 17}px 'Segoe UI', Arial, sans-serif`; ctx.lineWidth = 4; ctx.strokeStyle = "#000";
+      ctx.strokeText(ln, 0, 42 + i * 26); ctx.fillStyle = i === 0 ? WHITE : CYAN; ctx.fillText(ln, 0, 42 + i * 26);
+    });
+    ctx.restore();
+  }
+  if (t > 20) drawText("TAP / CLICK TO SKIP", WIDTH - 20, HEIGHT - 20, 11, "rgba(255,255,255,0.65)", "right");
+  if (t > dur - 24) { ctx.fillStyle = `rgba(0,0,0,${Math.min(1, (t - (dur - 24)) / 24)})`; ctx.fillRect(0, 0, WIDTH, HEIGHT); }
+  if (t >= dur) endCutscene();
+}
+// ===================== END CUTSCENE =====================
+
 function renderFrame() {
   updateRoomInputVisibility();
+  if (cutscene) { drawCutscene(); requestAnimationFrame(renderFrame); return; }
   const kb = gameData.keybinds;
   const mb = gameData.mousebinds;
   const mIn = { left: false, right: false, jump: false, block: false };
@@ -4350,7 +4478,7 @@ function renderFrame() {
           } else {
             bannerMsg = `TITAN'S CITADEL CONQUERED! +${reward} COINS`; bannerTimer = 95;
             citadelRound = 1; enemy2 = null; midEnemySpawned = false; combatEngaged = false;
-            startResult("WIN", () => { screenState = "SETTINGS"; settingsTab = "MISSIONS"; fightPaused = true; syncMusic(false); });
+            startResult("WIN", () => { screenState = "SETTINGS"; settingsTab = "MISSIONS"; fightPaused = true; syncMusic(false); startCutscene("act", "CITADEL CONQUERED", `TITAN'S CITADEL CLEARED|+${reward} COINS`); });
           }
         } else {
           const curAct = getCurrentAct();
@@ -4374,7 +4502,7 @@ function renderFrame() {
             actCleared = true;
             const nextActId = curAct.id + 1;
             if (nextActId <= 3 && !gameData.unlockedActs.includes(nextActId)) {
-              gameData.unlockedActs.push(nextActId);
+              gameData.unlockedActs.push(nextActId); gameData.selectedActId = nextActId;
             }
           }
 
@@ -4384,9 +4512,12 @@ function renderFrame() {
 
           saveGameProgress();
           enemy2 = null; midEnemySpawned = false; combatEngaged = false;
-          startResult("WIN", () => { screenState = "MAP"; fightPaused = true; syncMusic(false); });
+          const cuKind = spec.isBoss ? "act" : "mission";
+          const cuTitle = !spec.isBoss ? "MISSION COMPLETE" : (curAct.id >= 3 ? "GAME COMPLETE" : `ACT ${curAct.id} COMPLETE`);
+          const cuSub = `${spec.name} DEFEATED|` + (!spec.isBoss ? `+${coinReward} COINS   +${spec.expGain} G-EXP` : (curAct.id >= 3 ? "YOU ARE THE SHADOW CHAMPION!" : `ACT ${curAct.id + 1} UNLOCKED!`));
+          startResult("WIN", () => { screenState = "MAP"; fightPaused = true; syncMusic(false); startCutscene(cuKind, cuTitle, cuSub); });
           bannerMsg = actCleared
-            ? `${spec.name} DEFEATED! +${coinReward} COINS & +${spec.expGain} G-EXP!`
+            ? (curAct.id < 3 ? `${spec.name} DEFEATED! ACT ${curAct.id + 1} UNLOCKED! +${coinReward} COINS` : `${spec.name} DEFEATED! GAME COMPLETE! +${coinReward} COINS`)
             : `${spec.name} DEFEATED! +${coinReward} COINS & +${spec.expGain} G-EXP!`;
           bannerTimer = 85;
         }
