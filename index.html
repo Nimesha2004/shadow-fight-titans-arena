@@ -2,11 +2,17 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>Shadow Fight: Titan's Arena — Duel Stance, Crowd & EXP Gate</title>
 <style>
   * { box-sizing: border-box; user-select: none; }
   body { margin: 0; background: #120c18; display: flex; justify-content: center; align-items: center; height: 100vh; overflow: hidden; font-family: 'Segoe UI', sans-serif; }
-  canvas { border: 3px solid #ffc800; border-radius: 10px; background: #120c18; cursor: pointer; }
+  html, body { width: 100%; height: 100%; overscroll-behavior: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+  canvas { outline: 3px solid #ffc800; outline-offset: -3px; border-radius: 10px; background: #120c18; cursor: pointer;
+    touch-action: none; width: min(100vw, calc(100vh * 920 / 520)); height: auto; max-height: 100vh; aspect-ratio: 920 / 520; }
+  #rotateHint { display: none; position: fixed; inset: 0; z-index: 50; background: rgba(10,8,16,0.94); color: #ffc800;
+    align-items: center; justify-content: center; text-align: center; font-size: 20px; font-weight: bold; padding: 24px; line-height: 1.5; }
+  @media (orientation: portrait) and (pointer: coarse) { #rotateHint { display: flex; } }
   #roomCodeInput {
     position: fixed; display: none; z-index: 20;
     padding: 7px 11px; font-size: 14px; font-weight: bold; letter-spacing: 2px;
@@ -18,6 +24,7 @@
 </head>
 <body>
 <canvas id="game" width="920" height="520"></canvas>
+<div id="rotateHint">&#8635; Phone eka landscape (wide) karanna<br>Rotate your phone to landscape</div>
 <input id="roomCodeInput" type="text" maxlength="8" placeholder="ROOM CODE" />
 <script>
 const canvas = document.getElementById("game");
@@ -88,6 +95,7 @@ bgmPlayer.addEventListener("ended", () => {
 });
 
 let comboCount = 0, comboTimer = 0, sparks = [];
+let teamBuildLoadout = null;
 let activeMagicEffects = [];
 let dotTimers = { playerBleed: 0, playerPoison: 0, enemyBleed: 0, enemyPoison: 0, enemyWeak: 0 };
 let battleMode = "MISSION", screenState = "START", settingsTab = "MISSIONS", fightPaused = true;
@@ -140,6 +148,8 @@ const netState = {
 };
 
 function getDesiredTrackKey() {
+  if (screenState === "TEAMLOBBY") return "charSelect";
+  if (screenState === "TEAMBATTLE") return pvpMusicPreset === "MAP1" ? "map1" : (pvpMusicPreset === "MAP2" ? "map2" : "pvp");
   if (screenState === "START" || screenState === "MAP") return "load";
   if (screenState === "SETTINGS" && settingsTab === "CHARACTERS") return "charSelect";
   if (screenState === "SETTINGS") {
@@ -557,6 +567,7 @@ const gameData = {
   equippedChar: "Shadow Novice", unlockedChars: ["Shadow Novice"],
   equippedMagic: "Lightning Strike", unlockedMagics: ["Lightning Strike"],
   p2Weapon: "Ninja Sword", p2Char: "Cyber Samurai", showMousePad: true,
+  controlMode: (typeof window !== "undefined" && window.matchMedia && window.matchMedia("(pointer: coarse)").matches && (navigator.maxTouchPoints > 0)) ? "MOBILE" : "PC",
   keybinds: { ...DEFAULT_KEYBINDS },
   mousebinds: { ...DEFAULT_MOUSEBINDS }
 };
@@ -578,7 +589,7 @@ function saveGameProgress() {
       equippedWeapon: gameData.equippedWeapon, ownedWeapons: gameData.ownedWeapons,
       equippedChar: gameData.equippedChar, unlockedChars: gameData.unlockedChars,
       equippedMagic: gameData.equippedMagic, unlockedMagics: gameData.unlockedMagics,
-      p2Weapon: gameData.p2Weapon, p2Char: gameData.p2Char, showMousePad: gameData.showMousePad,
+      p2Weapon: gameData.p2Weapon, p2Char: gameData.p2Char, showMousePad: gameData.showMousePad, controlMode: gameData.controlMode,
       keybinds: gameData.keybinds, mousebinds: gameData.mousebinds, citadelRound: citadelRound
     };
     localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(payload));
@@ -1457,7 +1468,7 @@ function drawArenaBackground(mode, active) {
     return;
   }
 
-  const shouldCycleBg = active && !(battleMode === "PVP" && netState.role === "CLIENT");
+  const shouldCycleBg = active && !(battleMode === "PVP" && netState.role === "CLIENT") && !(typeof tm !== "undefined" && tm.role === "CLIENT");
   if (shouldCycleBg) {
     bgSwitchTimer++;
     if (bgSwitchTimer > 540) { bgSwitchTimer = 0; currentBgIdx = (currentBgIdx + 1) % 6; }
@@ -1511,7 +1522,7 @@ function drawMoonAndBats(moonX, moonY, moonR) {
 
 function drawWeatherEffects(active) {
   if (!active) return;
-  const shouldCycleWeather = !(battleMode === "PVP" && netState.role === "CLIENT");
+  const shouldCycleWeather = !(battleMode === "PVP" && netState.role === "CLIENT") && !(typeof tm !== "undefined" && tm.role === "CLIENT");
   if (shouldCycleWeather) {
     weatherAutoTimer++;
     if (weatherAutoTimer > 420) { weatherAutoTimer = 0; weatherIndex = (weatherIndex + 1) % WEATHER_MODES.length; }
@@ -1574,7 +1585,7 @@ function engageCombatFromPlayer() {
 class Fighter {
   constructor(x, y, isPlayer = true, isP2 = false, customScale = null) {
     this.x = x; this.y = y; this.w = 44; this.h = 105; this.isPlayer = isPlayer; this.isP2 = isP2;
-    this.customScale = customScale;
+    this.customScale = customScale; this.loadout = teamBuildLoadout;
     this.facingRight = isPlayer; this.velY = 0; this.isJumping = false; this.isBlocking = false;
     this.attackCooldown = 0; this.throwCooldown = 0; this.isAttacking = false; this.isKicking = false;
     this.kickStyle = "snap"; this.punchStyle = "straight"; this.isThrowingPose = false;
@@ -1618,13 +1629,14 @@ class Fighter {
       this.appearanceTier = Math.min(4, 1 + Math.floor((gameData.level - 1) / 2));
       this.isRobot = false; this.bossIdentity = "";
     } else if (this.isP2) {
-      const c = CHARACTERS[gameData.p2Char], w = WEAPONS[gameData.p2Weapon];
-      this.maxHp = 110 + gameData.maxHpBonus; this.hp = this.maxHp; this.speed = c.speed; this.cdMult = 1.0; this.blockReduce = 0.2;
+      const lo = this.loadout;
+      const c = CHARACTERS[lo ? lo.char : gameData.p2Char], w = WEAPONS[lo ? lo.wep : gameData.p2Weapon];
+      this.maxHp = lo ? 120 : 110 + gameData.maxHpBonus; this.hp = this.maxHp; this.speed = c.speed; this.cdMult = 1.0; this.blockReduce = 0.2;
       this.helmDef = 0.1; this.bodyDef = 0.1; this.helmInfo = HELMETS["Light Helmet"]; this.armorInfo = ARMORS["Cloth"];
       this.damage = w.damage; this.kickDamage = Math.floor(w.damage * 1.2); this.punchDamage = Math.floor(w.damage * 0.85); this.grappleDamage = Math.floor(w.damage * 1.35);
       this.kickInfo = KICKS["Roundhouse Kick"]; this.punchInfo = PUNCHES["Straight Punch"]; this.grappleInfo = THROWS["Forward Throw"];
       this.wepInfo = w; this.wepRange = w.range; this.color = c.color; this.band = c.band; this.aura = c.aura;
-      this.magicInfo = MAGICS["Hell Fireball"]; this.magicDamage = 40 + gameData.magicBonus;
+      this.magicInfo = MAGICS["Hell Fireball"]; this.magicDamage = this.loadout ? 40 : 40 + gameData.magicBonus;
       this.throwInfo = THROWABLES["Kunai"]; this.throwDamage = 18; this.scale = 1.0; this.appearanceTier = 2;
       this.isRobot = false; this.bossIdentity = "";
     } else if (battleMode === "CITADEL") {
@@ -1680,6 +1692,12 @@ class Fighter {
     this.magicEnergy = 0; this.isBlocking = false; this.rootTimer = 0;
   }
   usePotion() {
+    if (this.loadout) {
+      if ((this.teamPotions || 0) > 0 && this.hp < this.maxHp) {
+        this.teamPotions--; this.hp = Math.min(this.maxHp, this.hp + 55); sfx.heal(); spawnSpark(this.centerX, this.centerY, GREEN); return true;
+      }
+      return false;
+    }
     if (gameData.potions > 0 && this.hp < this.maxHp) {
       gameData.potions--;
       this.hp = Math.min(this.maxHp, this.hp + 55);
@@ -2168,6 +2186,7 @@ let mousePressed = false;
 const activeMouseButtons = new Set();
 const keys = {}, mousePos = { x: 0, y: 0 };
 const startBtn = { x: WIDTH / 2 - 135, y: HEIGHT - 70, w: 270, h: 52 };
+const modeStartBtn = { x: 20, y: HEIGHT - 52, w: 200, h: 34 };
 const newGameBtn = { x: WIDTH - 170, y: HEIGHT - 52, w: 150, h: 34 };
 const gearBtn = { x: WIDTH / 2 - 196, y: 15, w: 46, h: 48 };
 const mapTopBtn = { x: WIDTH / 2 - 144, y: 15, w: 54, h: 48 };
@@ -2200,8 +2219,10 @@ const joinRoomBtn = { x: 465, y: 262, w: 185, h: 40 };
 const disconnectRoomBtn = { x: 660, y: 262, w: 175, h: 40 };
 const startOnlineFightBtn = { x: 270, y: 374, w: 340, h: 44 };
 const startOfflineFightBtn = { x: 622, y: 374, w: 230, h: 44 };
+const teamModeBtn = { x: 270, y: 430, w: 582, h: 44 };
 
 function triggerCombatAction(action) {
+  if (screenState === "TEAMBATTLE") { tmLocalAction(action); return; }
   const targets = getActiveEnemies();
   const primaryTarget = targets[0] || enemy;
   if (netState.role === "CLIENT" && battleMode === "PVP") {
@@ -2320,15 +2341,17 @@ function joinOnlineRoom(rawCode) {
 }
 
 function updateRoomInputVisibility() {
-  const show = screenState === "SETTINGS" && settingsTab === "PVP" && netState.role !== "HOST";
+  const teamShow = screenState === "TEAMLOBBY" && tm.role === "NONE";
+  const show = teamShow || (screenState === "SETTINGS" && settingsTab === "PVP" && netState.role !== "HOST");
   if (!show) { roomInputEl.style.display = "none"; return; }
   const rect = canvas.getBoundingClientRect();
   const scaleX = rect.width / WIDTH, scaleY = rect.height / HEIGHT;
+  const bx = teamShow ? 44 : 270, by = teamShow ? 142 : 318, bw = teamShow ? 250 : 220, bh = teamShow ? 34 : 36;
   roomInputEl.style.display = "block";
-  roomInputEl.style.left = `${rect.left + 270 * scaleX}px`;
-  roomInputEl.style.top = `${rect.top + 318 * scaleY}px`;
-  roomInputEl.style.width = `${220 * scaleX}px`;
-  roomInputEl.style.height = `${36 * scaleY}px`;
+  roomInputEl.style.left = `${rect.left + bx * scaleX}px`;
+  roomInputEl.style.top = `${rect.top + by * scaleY}px`;
+  roomInputEl.style.width = `${bw * scaleX}px`;
+  roomInputEl.style.height = `${bh * scaleY}px`;
 }
 
 function drawButton(r, txt, bCol = WHITE, tCol = WHITE, iconSpec = null) {
@@ -2539,6 +2562,936 @@ function drawParchmentWorldMap() {
 
 const MENU_TABS = ["MISSIONS", "PVP", "TRAINING", "WEAPONS", "ARMOR", "STYLES", "KICKS", "CHARACTERS", "MAGIC", "CONTROLS"];
 
+
+// ===================== TEAM 2v2 (UP TO 4 PLAYERS ONLINE + VOICE CHAT) =====================
+const TM_SLOT_LABELS = ["A1", "A2", "B1", "B2"];
+const TM_TEAM_COL = { A: CYAN, B: ORANGE };
+const tm = {
+  role: "NONE", peer: null, hostConn: null, myPid: "", roomCode: "", status: "Offline",
+  myCid: -1, players: {}, nextCid: 1, lapsToWin: 1,
+  phase: "LOBBY", duels: [], duelIdx: -1, timer: 0, fightT: 0, wins: { A: 0, B: 0 }, laps: { L: 0, R: 0 },
+  roundNote: "", ov: ["", ""], finalMsg: "", finalWin: "", duelP: null, fL: null, fR: null, proj: [],
+  inputs: {}, sync: 0, notice: "", noticeT: 0, joinTimer: null
+};
+let tmUi = [];
+
+function tmSlotTeam(s) { return s < 2 ? "A" : "B"; }
+function tmMyCid() { return tm.role === "HOST" ? 0 : tm.myCid; }
+function tmPlayerList() { return Object.values(tm.players).sort((a, b) => a.cid - b.cid); }
+function tmPlayerInSlot(s) { return tmPlayerList().find(p => p.slot === s) || null; }
+function tmName(p) { return p ? (p.cid === 0 ? "HOST" : "P" + (p.cid + 1)) : "-"; }
+function tmDisplay(p) { return `${tmName(p)}${p && p.slot >= 0 ? " (" + TM_SLOT_LABELS[p.slot] + ")" : ""}`; }
+function tmMySide() {
+  if (screenState !== "TEAMBATTLE" || !tm.duelP) return null;
+  const c = tmMyCid();
+  if (tm.duelP.L.cid === c) return "L";
+  if (tm.duelP.R.cid === c) return "R";
+  return null;
+}
+function tmNotice(t) { tm.notice = t; tm.noticeT = 300; }
+
+// ---------- networking helpers ----------
+function tmSend(msg) { try { if (tm.hostConn && tm.hostConn.open) tm.hostConn.send(msg); } catch (_) {} }
+function tmBroadcast(msg) {
+  Object.values(tm.players).forEach(p => { if (p.conn && p.conn.open) { try { p.conn.send(msg); } catch (_) {} } });
+}
+function tmLobbyPayload() {
+  return {
+    type: "TM_LOBBY", laps: tm.lapsToWin,
+    players: tmPlayerList().map(p => ({ cid: p.cid, char: p.char, wep: p.wep, pid: p.pid, slot: p.slot }))
+  };
+}
+function tmBroadcastLobby() { tmBroadcast(tmLobbyPayload()); voiceConnectPeers(); }
+
+function tmReset() {
+  tm.role = "NONE"; tm.peer = null; tm.hostConn = null; tm.myPid = ""; tm.roomCode = ""; tm.myCid = -1;
+  tm.players = {}; tm.nextCid = 1; tm.phase = "LOBBY"; tm.duels = []; tm.duelIdx = -1; tm.duelP = null;
+  tm.fL = null; tm.fR = null; tm.proj = []; tm.inputs = {}; tm.finalMsg = ""; tm.finalWin = "";
+  if (tm.joinTimer) { clearTimeout(tm.joinTimer); tm.joinTimer = null; }
+}
+function tmLeave(backToMenu) {
+  try { Object.values(tm.players).forEach(p => { if (p.conn) p.conn.close(); }); } catch (_) {}
+  try { if (tm.hostConn) tm.hostConn.close(); } catch (_) {}
+  try { if (tm.peer) tm.peer.destroy(); } catch (_) {}
+  voiceDropAll();
+  tmReset(); tm.status = "Offline";
+  projectiles = []; combatEngaged = false;
+  if (backToMenu) { screenState = "SETTINGS"; settingsTab = "PVP"; fightPaused = true; syncMusic(true); }
+}
+
+function tmHost() {
+  if (typeof Peer === "undefined") { tm.status = "PeerJS not loaded (internet needed)"; return; }
+  tmLeave(false);
+  voiceInit();
+  const code = "TM" + Math.floor(1000 + Math.random() * 9000);
+  tm.role = "HOST"; tm.roomCode = code; tm.myPid = code; tm.myCid = 0; tm.status = "Creating room...";
+  tm.players = { 0: { cid: 0, char: gameData.p2Char, wep: gameData.p2Weapon, pid: code, slot: -1 } };
+  const peer = new Peer(code); tm.peer = peer;
+  peer.on("open", () => { tm.status = "Room ready - share the code!"; });
+  peer.on("connection", conn => {
+    conn.on("data", m => tmHostOnData(conn, m));
+    conn.on("close", () => tmHostConnClosed(conn));
+    conn.on("error", () => {});
+  });
+  peer.on("call", voiceOnCall);
+  peer.on("error", err => { tm.status = "Host error: " + ((err && err.type) || "failed"); });
+}
+function tmJoin(raw) {
+  const code = (raw || "").trim().toUpperCase();
+  if (typeof Peer === "undefined") { tm.status = "PeerJS not loaded (internet needed)"; return; }
+  if (!code) { tm.status = "Enter the room code first!"; return; }
+  tmLeave(false);
+  voiceInit();
+  tm.role = "CLIENT"; tm.roomCode = code; tm.status = `Connecting to ${code}...`;
+  const peer = new Peer(); tm.peer = peer;
+  peer.on("open", id => {
+    tm.myPid = id;
+    const conn = peer.connect(code, { reliable: true }); tm.hostConn = conn;
+    conn.on("open", () => {
+      if (tm.joinTimer) { clearTimeout(tm.joinTimer); tm.joinTimer = null; }
+      tm.status = "Connected! Pick a slot.";
+      conn.send({ type: "TM_JOIN", char: gameData.p2Char, wep: gameData.p2Weapon, pid: id });
+    });
+    conn.on("data", tmClientOnData);
+    conn.on("close", tmClientLost);
+    conn.on("error", () => { tm.status = "Connection error"; });
+    tm.joinTimer = setTimeout(() => { if (tm.role === "CLIENT" && !tm.hostConn.open) tm.status = "Room not found / unreachable"; }, 12000);
+  });
+  peer.on("call", voiceOnCall);
+  peer.on("error", err => { tm.status = "Join error: " + ((err && err.type) || "failed"); });
+}
+
+// ---------- host: receive from clients ----------
+function tmHostOnData(conn, msg) {
+  if (!msg || !msg.type) return;
+  if (msg.type === "TM_JOIN") {
+    if (tm.phase !== "LOBBY" || Object.keys(tm.players).length >= 4) {
+      try { conn.send({ type: "TM_FULL", why: tm.phase !== "LOBBY" ? "Match already running" : "Room is full (4/4)" }); } catch (_) {}
+      setTimeout(() => { try { conn.close(); } catch (_) {} }, 400);
+      return;
+    }
+    const cid = tm.nextCid++;
+    conn.tmCid = cid;
+    tm.players[cid] = {
+      cid, conn, pid: String(msg.pid || conn.peer || ""), slot: -1,
+      char: CHARACTERS[msg.char] ? msg.char : gameData.p2Char, wep: WEAPONS[msg.wep] ? msg.wep : gameData.p2Weapon
+    };
+    try { conn.send({ type: "TM_WELCOME", cid }); } catch (_) {}
+    tmNotice(`${tmName(tm.players[cid])} joined the room`);
+    tmBroadcastLobby();
+    return;
+  }
+  const cid = conn.tmCid;
+  const p = tm.players[cid];
+  if (!p) return;
+  if (msg.type === "TM_SLOT") tmSetSlot(cid, msg.slot);
+  else if (msg.type === "TM_LOADOUT") {
+    if (CHARACTERS[msg.char]) p.char = msg.char;
+    if (WEAPONS[msg.wep]) p.wep = msg.wep;
+    if (tm.phase === "LOBBY") tmBroadcastLobby();
+  } else if (msg.type === "TM_INPUT") {
+    const i = msg.input || {};
+    tm.inputs[cid] = { left: !!i.left, right: !!i.right, jump: !!i.jump, block: !!i.block };
+  } else if (msg.type === "TM_ACT") tmActionByCid(cid, msg.a);
+}
+function tmHostConnClosed(conn) {
+  const cid = conn.tmCid;
+  if (cid === undefined || !tm.players[cid]) return;
+  const nm = tmName(tm.players[cid]);
+  voiceDrop(tm.players[cid].pid);
+  delete tm.players[cid]; delete tm.inputs[cid];
+  if (tm.phase !== "LOBBY") {
+    tm.phase = "LOBBY"; tm.duelP = null; projectiles = []; combatEngaged = false;
+    screenState = "TEAMLOBBY"; syncMusic(true);
+    tmNotice(`${nm} left - match cancelled`);
+    tmBroadcast({ type: "TM_BACK", msg: `${nm} left - match cancelled` });
+  } else tmNotice(`${nm} left the room`);
+  tmBroadcastLobby();
+}
+function tmSetSlot(cid, slot) {
+  const p = tm.players[cid];
+  if (!p || tm.phase !== "LOBBY") return;
+  slot = Number(slot);
+  if (slot === -1 || p.slot === slot) { p.slot = -1; }
+  else if (slot >= 0 && slot <= 3 && !tmPlayerInSlot(slot)) p.slot = slot;
+  else return;
+  tmBroadcastLobby();
+}
+function tmSetLaps(n) { tm.lapsToWin = n; if (tm.role === "HOST") tmBroadcastLobby(); }
+
+// ---------- client: receive from host ----------
+function tmClientOnData(msg) {
+  if (!msg || !msg.type) return;
+  if (msg.type === "TM_WELCOME") { tm.myCid = msg.cid; }
+  else if (msg.type === "TM_FULL") { tm.status = msg.why || "Cannot join"; tmLeave(false); tm.status = msg.why || "Cannot join"; }
+  else if (msg.type === "TM_LOBBY") {
+    tm.players = {};
+    (msg.players || []).forEach(p => { tm.players[p.cid] = { cid: p.cid, char: p.char, wep: p.wep, pid: p.pid, slot: p.slot }; });
+    if (msg.laps) tm.lapsToWin = msg.laps;
+    voiceConnectPeers();
+  } else if (msg.type === "TM_DUEL") {
+    tm.duelP = { L: msg.L, R: msg.R };
+    tmBuildFighters(msg.L, msg.R);
+    tm.phase = "INTRO"; tm.wins = msg.wins || { A: 0, B: 0 }; tm.laps = { L: 0, R: 0 };
+    if (typeof msg.bg === "number") currentBgIdx = msg.bg;
+    if (typeof msg.wx === "number") weatherIndex = msg.wx;
+    battleMode = "PVP"; screenState = "TEAMBATTLE"; fightPaused = false; projectiles = []; combatEngaged = false;
+    syncMusic(true);
+  } else if (msg.type === "TM_STATE") tmApplyState(msg);
+  else if (msg.type === "TM_BACK") {
+    tm.phase = "LOBBY"; tm.duelP = null; screenState = "TEAMLOBBY"; combatEngaged = false; syncMusic(true);
+    if (msg.msg) tmNotice(msg.msg);
+  }
+}
+function tmClientLost() {
+  const wasIn = screenState === "TEAMBATTLE" || screenState === "TEAMLOBBY";
+  tmLeave(false);
+  tm.status = "Host disconnected";
+  if (wasIn) { screenState = "TEAMLOBBY"; syncMusic(true); }
+}
+
+// ---------- fighters / duel flow (host) ----------
+function tmBuildFighters(L, R) {
+  teamBuildLoadout = { char: L.char, wep: L.wep };
+  tm.fL = new Fighter(250, GROUND_Y - 105, false, true);
+  teamBuildLoadout = { char: R.char, wep: R.wep };
+  tm.fR = new Fighter(630, GROUND_Y - 105, false, true);
+  teamBuildLoadout = null;
+  tm.fL.facingRight = true; tm.fR.facingRight = false;
+  tm.fL.teamPotions = 2; tm.fR.teamPotions = 2;
+}
+function tmDuelPlayer(slot) {
+  const p = tmPlayerInSlot(slot);
+  return { cid: p.cid, slot, char: p.char, wep: p.wep };
+}
+function tmStartTournament() {
+  if (tm.role !== "HOST" || tm.phase !== "LOBBY") return;
+  const A = [0, 1].filter(s => tmPlayerInSlot(s)), B = [2, 3].filter(s => tmPlayerInSlot(s));
+  if (A.length < 1 || A.length !== B.length) return;
+  tm.duels = [{ a: A[0], b: B[0], title: "DUEL 1", w: null }];
+  if (A.length === 2) tm.duels.push({ a: A[1], b: B[1], title: "DUEL 2", w: null });
+  tm.duelIdx = -1; tm.wins = { A: 0, B: 0 }; tm.finalMsg = ""; tm.finalWin = "";
+  tmNextDuel();
+}
+function tmNextDuel() {
+  tm.duelIdx++;
+  const d = tm.duels[tm.duelIdx];
+  tm.duelP = { L: tmDuelPlayer(d.a), R: tmDuelPlayer(d.b) };
+  tmBuildFighters(tm.duelP.L, tm.duelP.R);
+  tm.laps = { L: 0, R: 0 }; projectiles = []; tm.inputs = {};
+  tm.phase = "INTRO"; tm.timer = 190; combatEngaged = false;
+  battleMode = "PVP"; screenState = "TEAMBATTLE"; fightPaused = false;
+  tmBroadcast({ type: "TM_DUEL", L: tm.duelP.L, R: tm.duelP.R, wins: tm.wins, bg: currentBgIdx, wx: weatherIndex });
+  syncMusic(true);
+}
+function tmResetRound() {
+  [[tm.fL, 250, true], [tm.fR, 630, false]].forEach(([f, x, face]) => {
+    f.resetStats(); f.x = x; f.y = GROUND_Y - 105; f.velY = 0; f.isJumping = false;
+    f.attackCooldown = 0; f.throwCooldown = 0; f.isAttacking = false; f.isKicking = false; f.facingRight = face;
+  });
+  projectiles = [];
+}
+function tmEndRound(sideWon) {
+  tm.laps[sideWon]++;
+  const d = tm.duels[tm.duelIdx];
+  sfx.win();
+  if (tm.laps[sideWon] >= tm.lapsToWin) {
+    d.w = sideWon === "L" ? d.a : d.b;
+    tm.wins[tmSlotTeam(d.w)]++;
+    tm.phase = "RESULT"; tm.timer = 230; combatEngaged = false;
+  } else {
+    tmResetRound(); tm.phase = "INTRO"; tm.timer = 130; tm.roundNote = `ROUND WON BY ${tmDisplay(tmPlayerInSlot(sideWon === "L" ? d.a : d.b))}`;
+  }
+}
+function tmAfterDuel() {
+  const n = tm.duels.length, last = tm.duels[n - 1];
+  const loserOf = d => (d.w === d.a ? d.b : d.a);
+  if (n === 1) return tmFinish();
+  if (n === 2 && tm.duelIdx === 1) {
+    if (tm.wins.A === 2 || tm.wins.B === 2) return tmFinish();
+    // split 1-1: winners fight, then losers fight
+    const [d1, d2] = tm.duels;
+    const wA = [d1.w, d2.w].find(s => tmSlotTeam(s) === "A"), wB = [d1.w, d2.w].find(s => tmSlotTeam(s) === "B");
+    const lA = [loserOf(d1), loserOf(d2)].find(s => tmSlotTeam(s) === "A"), lB = [loserOf(d1), loserOf(d2)].find(s => tmSlotTeam(s) === "B");
+    tm.duels.push({ a: wA, b: wB, title: "WINNERS' FINAL", w: null });
+    tm.duels.push({ a: lA, b: lB, title: "LOSERS' MATCH", w: null });
+    return tmNextDuel();
+  }
+  if (n === 4 && tm.duelIdx === 3) {
+    if (tm.wins.A !== tm.wins.B) return tmFinish();
+    const d3 = tm.duels[2];
+    tm.duels.push({ a: d3.a, b: d3.b, title: "OVERTIME", w: null });
+    return tmNextDuel();
+  }
+  if (tm.duelIdx === n - 1) return tmFinish();
+  tmNextDuel();
+}
+function tmFinish() {
+  const A = tm.wins.A, B = tm.wins.B;
+  tm.finalWin = A > B ? "A" : "B";
+  tm.finalMsg = `TEAM ${tm.finalWin} WINS ${Math.max(A, B)} - ${Math.min(A, B)}!`;
+  tm.phase = "FINAL"; combatEngaged = false; sfx.win();
+}
+function tmBackToLobby(msg) {
+  tm.phase = "LOBBY"; tm.duelP = null; projectiles = []; combatEngaged = false;
+  screenState = "TEAMLOBBY"; syncMusic(true);
+  if (tm.role === "HOST") { tmBroadcast({ type: "TM_BACK", msg: msg || "" }); tmBroadcastLobby(); }
+}
+
+function tmActionByCid(cid, a) {
+  if (!tm.duelP) return;
+  const side = tm.duelP.L.cid === cid ? "L" : (tm.duelP.R.cid === cid ? "R" : null);
+  if (side) tmActionFor(side, a);
+}
+function tmActionFor(side, action) {
+  if (tm.phase !== "FIGHT") return;
+  const f = side === "L" ? tm.fL : tm.fR, t = side === "L" ? tm.fR : tm.fL;
+  if (!f || f.hp <= 0 || t.hp <= 0) return;
+  const n = projectiles.length;
+  if (action === "attack") { f.attack(t, projectiles); sfx.slash(); }
+  else if (action === "kick") { f.kick(t); sfx.kick(); }
+  else if (action === "punch") { f.punch(t); sfx.punch(); }
+  else if (action === "throwWep") f.throwOrGrapple(t, projectiles);
+  else if (action === "magic") {
+    if (f.magicEnergy >= 100) {
+      const m = f.magicInfo, dir = f.facingRight ? 1 : -1; sfx.magic();
+      projectiles.push(new MagicProjectile(f.centerX + dir * 18, f.centerY, dir, f.magicDamage, m.color, m.speed, m.size, false));
+      f.magicEnergy = 0;
+    }
+  } else if (action === "potion") f.usePotion();
+  for (let i = n; i < projectiles.length; i++) projectiles[i].side = side;
+}
+function tmLocalAction(action) {
+  const side = tmMySide();
+  if (!side || tm.phase !== "FIGHT") return;
+  if (tm.role === "HOST") tmActionFor(side, action);
+  else if (["attack", "kick", "punch", "throwWep", "magic", "potion"].includes(action)) tmSend({ type: "TM_ACT", a: action });
+}
+function tmKey(code) {
+  const kb = gameData.keybinds;
+  if (code === kb.attack) tmLocalAction("attack");
+  else if (code === kb.kick) tmLocalAction("kick");
+  else if (code === "KeyJ") tmLocalAction("punch");
+  else if (code === kb.throwWep) tmLocalAction("throwWep");
+  else if (code === kb.magic) tmLocalAction("magic");
+  else if (code === kb.potion) tmLocalAction("potion");
+}
+
+function tmInputFor(side, local) {
+  const cid = tm.duelP[side].cid;
+  return cid === 0 ? local : (tm.inputs[cid] || { left: false, right: false, jump: false, block: false });
+}
+function tmHostStep(local) {
+  const L = tm.fL, R = tm.fR; if (!L || !R || !tm.duelP) return;
+  crowdExcitement = Math.max(0, crowdExcitement - 0.012);
+  if (tm.phase === "INTRO") {
+    tm.timer--;
+    const d = tm.duels[tm.duelIdx];
+    if (tm.timer > 90) {
+      tm.ov = [tm.roundNote && tm.laps.L + tm.laps.R > 0 ? tm.roundNote : `${d.title}  (${tm.duelIdx + 1}/${tm.duels.length})`,
+        `${tmDisplay(tmPlayerInSlot(d.a))}  VS  ${tmDisplay(tmPlayerInSlot(d.b))}`];
+    } else tm.ov = [String(Math.max(1, Math.ceil(tm.timer / 30))), "GET READY"];
+    if (tm.timer <= 0) { tm.phase = "FIGHT"; tm.fightT = 0; combatEngaged = true; crowdExcitement = 0.7; tm.roundNote = ""; }
+  } else if (tm.phase === "FIGHT") {
+    tm.fightT++; tm.ov = tm.fightT < 50 ? ["FIGHT!", ""] : ["", ""];
+  } else if (tm.phase === "RESULT") {
+    tm.timer--;
+    const d = tm.duels[tm.duelIdx];
+    tm.ov = [`${tmDisplay(tmPlayerInSlot(d.w))} WINS!`, `Team A ${tm.wins.A}  -  ${tm.wins.B} Team B`];
+    if (tm.timer <= 0) tmAfterDuel();
+  } else if (tm.phase === "FINAL") {
+    tm.ov = [tm.finalMsg, "Thanks for playing!"];
+  }
+  const active = tm.phase === "FIGHT";
+  [["L", L, R], ["R", R, L]].forEach(([side, f, o]) => {
+    if (active) {
+      const inp = tmInputFor(side, local);
+      f.isBlocking = !!inp.block && !f.isAttacking && !f.isKicking;
+      if (!f.isBlocking) {
+        let mv = false;
+        if (inp.left && f.x > 10) { f.x -= f.speed; mv = true; }
+        if (inp.right && f.x + f.w < WIDTH - 10) { f.x += f.speed; mv = true; }
+        if (inp.jump && !f.isJumping) { f.velY = -16; f.isJumping = true; }
+        if (mv) f.walkCycle++;
+      }
+    } else f.isBlocking = false;
+    f.applyPhysics();
+    f.facingRight = o.centerX > f.centerX;
+  });
+  for (let i = projectiles.length - 1; i >= 0; i--) {
+    const p = projectiles[i]; p.update();
+    const target = p.side === "L" ? R : L;
+    let hit = false;
+    if (active && rectsCollide(p, target)) { target.takeDamage(p.damage, "body"); hit = true; }
+    if (hit || p.x < -40 || p.x > WIDTH + 40) projectiles.splice(i, 1);
+  }
+  if (active && (L.hp <= 0 || R.hp <= 0)) tmEndRound(L.hp > R.hp ? "L" : "R");
+  tm.sync++;
+  if (tm.sync % 2 === 0) tmBroadcast(tmStatePayload());
+}
+function tmFighterSnap(f) {
+  return { x: Math.round(f.x), y: Math.round(f.y), hp: f.hp, mh: f.maxHp, mg: f.magicEnergy, fr: f.facingRight ? 1 : 0,
+    at: f.isAttacking ? 1 : 0, ki: f.isKicking ? 1 : 0, bl: f.isBlocking ? 1 : 0, wc: f.walkCycle, hf: f.hitFlash,
+    ps: f.punchStyle, ks: f.kickStyle, tp: f.isThrowingPose ? 1 : 0, pt: f.teamPotions || 0 };
+}
+function tmStatePayload() {
+  return {
+    type: "TM_STATE", ph: tm.phase, di: tm.duelIdx, wins: tm.wins, laps: tm.laps, ov: tm.ov, fin: tm.finalMsg, fw: tm.finalWin,
+    bg: currentBgIdx, wx: weatherIndex, eng: combatEngaged, lt: tm.lapsToWin,
+    dl: tm.duels.map(d => [d.a, d.b, d.w, d.title]),
+    L: tmFighterSnap(tm.fL), R: tmFighterSnap(tm.fR),
+    pr: projectiles.map(p => [Math.round(p.x), Math.round(p.y), p.kind === "magic" ? 1 : 0, p.color || (p.info && p.info.color) || "#fff", p.size || 11, p.info ? p.info.icon : "", p.speed > 0 ? 1 : 0])
+  };
+}
+function tmApplyState(m) {
+  if (!tm.fL || !tm.fR) return;
+  tm.phase = m.ph; tm.duelIdx = m.di; tm.wins = m.wins; tm.laps = m.laps; tm.ov = m.ov || ["", ""];
+  tm.finalMsg = m.fin || ""; tm.finalWin = m.fw || ""; tm.lapsToWin = m.lt || tm.lapsToWin;
+  if (typeof m.bg === "number") currentBgIdx = m.bg;
+  if (typeof m.wx === "number") weatherIndex = m.wx;
+  combatEngaged = !!m.eng;
+  tm.duels = (m.dl || []).map(a => ({ a: a[0], b: a[1], w: a[2], title: a[3] }));
+  [[tm.fL, m.L], [tm.fR, m.R]].forEach(([f, s]) => {
+    if (!s) return;
+    if (s.hp < f.hp) { sfx.hit(0); spawnSpark(f.centerX, f.centerY, RED); }
+    f.x = s.x; f.y = s.y; f.hp = s.hp; f.maxHp = s.mh; f.magicEnergy = s.mg; f.facingRight = !!s.fr;
+    f.isAttacking = !!s.at; f.isKicking = !!s.ki; f.isBlocking = !!s.bl; f.walkCycle = s.wc; f.hitFlash = s.hf;
+    f.punchStyle = s.ps || f.punchStyle; f.kickStyle = s.ks || f.kickStyle; f.isThrowingPose = !!s.tp; f.teamPotions = s.pt;
+  });
+  tm.proj = m.pr || [];
+}
+function tmClientTick(local) {
+  tm.sync++;
+  if (tm.sync % 2 === 0 && tmMySide() && tm.phase === "FIGHT") tmSend({ type: "TM_INPUT", input: local });
+}
+
+// ---------- VOICE CHAT (WebRTC audio through PeerJS calls) ----------
+const voice = { ctx: null, dest: null, gain: null, micStream: null, micOn: false, micState: "off", calls: {}, audios: {}, an: {}, muted: {}, level: {}, selfAn: null };
+function voiceInit() {
+  if (voice.ctx) { if (voice.ctx.state === "suspended") voice.ctx.resume(); return true; }
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    voice.ctx = new AC();
+    voice.dest = voice.ctx.createMediaStreamDestination();
+    voice.gain = voice.ctx.createGain(); voice.gain.gain.value = 0;
+    voice.gain.connect(voice.dest);
+    // keep the outgoing stream alive even when the mic is off
+    const osc = voice.ctx.createOscillator(), og = voice.ctx.createGain(); og.gain.value = 0; osc.connect(og); og.connect(voice.dest); osc.start();
+    if (voice.ctx.state === "suspended") voice.ctx.resume();
+    return true;
+  } catch (_) { voice.micState = "unsupported"; return false; }
+}
+async function voiceToggleMic() {
+  if (!voiceInit()) return;
+  if (voice.micOn) { voice.gain.gain.value = 0; voice.micOn = false; voice.micState = "off"; return; }
+  if (!voice.micStream) {
+    if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) { voice.micState = "unsupported"; return; }
+    voice.micState = "asking";
+    try {
+      voice.micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      const src = voice.ctx.createMediaStreamSource(voice.micStream);
+      src.connect(voice.gain);
+      voice.selfAn = voice.ctx.createAnalyser(); voice.selfAn.fftSize = 256; src.connect(voice.selfAn);
+    } catch (_) { voice.micState = "denied"; return; }
+  }
+  voice.gain.gain.value = 1; voice.micOn = true; voice.micState = "on";
+}
+function voiceOnCall(call) {
+  if (!voiceInit()) return;
+  try { call.answer(voice.dest.stream); } catch (_) {}
+  voiceAttach(call, call.peer);
+}
+function voiceConnectPeers() {
+  if (!tm.peer || !tm.myPid || !voice.ctx) return;
+  Object.values(tm.players).forEach(p => {
+    if (!p.pid || p.pid === tm.myPid || voice.calls[p.pid]) return;
+    if (tm.myPid < p.pid) {
+      try { const call = tm.peer.call(p.pid, voice.dest.stream); if (call) voiceAttach(call, p.pid); } catch (_) {}
+    }
+  });
+}
+function voiceAttach(call, pid) {
+  voice.calls[pid] = call;
+  call.on("stream", s => voicePlay(pid, s));
+  call.on("close", () => voiceDrop(pid));
+  call.on("error", () => voiceDrop(pid));
+}
+function voicePlay(pid, stream) {
+  let a = voice.audios[pid];
+  if (!a) { a = new Audio(); a.autoplay = true; voice.audios[pid] = a; }
+  a.srcObject = stream; a.muted = !!voice.muted[pid];
+  a.play().catch(() => {});
+  try {
+    const src = voice.ctx.createMediaStreamSource(stream), an = voice.ctx.createAnalyser();
+    an.fftSize = 256; src.connect(an); voice.an[pid] = an;
+  } catch (_) {}
+}
+function voiceDrop(pid) {
+  try { if (voice.calls[pid]) voice.calls[pid].close(); } catch (_) {}
+  delete voice.calls[pid]; delete voice.an[pid]; delete voice.level[pid];
+  if (voice.audios[pid]) { try { voice.audios[pid].srcObject = null; } catch (_) {} delete voice.audios[pid]; }
+}
+function voiceDropAll() {
+  Object.keys(voice.calls).forEach(voiceDrop);
+  Object.keys(voice.audios).forEach(voiceDrop);
+}
+function voiceToggleMute(pid) {
+  voice.muted[pid] = !voice.muted[pid];
+  if (voice.audios[pid]) voice.audios[pid].muted = !!voice.muted[pid];
+}
+function voiceLevelOf(an) {
+  if (!an) return 0;
+  const buf = new Uint8Array(an.fftSize); an.getByteTimeDomainData(buf);
+  let mx = 0; for (let i = 0; i < buf.length; i++) mx = Math.max(mx, Math.abs(buf[i] - 128));
+  return mx / 128;
+}
+function voiceUpdateLevels() {
+  if (!voice.ctx) return;
+  Object.keys(voice.an).forEach(pid => { voice.level[pid] = voiceLevelOf(voice.an[pid]); });
+  voice.level.self = voice.micOn ? voiceLevelOf(voice.selfAn) : 0;
+}
+
+// ---------- UI helpers ----------
+function tmBtn(r, label, col, fn, opt = {}) {
+  const hov = pointInRect(mousePos.x, mousePos.y, r), dis = !!opt.disabled;
+  fillRoundRect(r.x, r.y, r.w, r.h, 8, dis ? "#20232c" : (opt.fill ? (hov ? opt.fillHover || opt.fill : opt.fill) : (hov ? HOVER_BG : CARD_BG)), dis ? "#555" : col, 2);
+  drawText(label, r.x + r.w / 2, r.y + r.h / 2, opt.size || 12, dis ? "#777" : (opt.tcol || WHITE), "center");
+  if (!dis && fn) tmUi.push({ r, fn });
+}
+function tmMicLabel() {
+  if (voice.micState === "denied") return "MIC BLOCKED (allow in browser)";
+  if (voice.micState === "unsupported") return "MIC NOT SUPPORTED (use https)";
+  if (voice.micState === "asking") return "MIC: asking permission...";
+  return voice.micOn ? "MIC: ON  (tap to mute)" : "MIC: OFF  (tap to talk)";
+}
+function tmMicBtn(r) {
+  const on = voice.micOn, bad = voice.micState === "denied" || voice.micState === "unsupported";
+  tmBtn(r, tmMicLabel(), bad ? RED : (on ? GREEN : GOLD), () => { voiceToggleMic(); sfx.slash(); },
+    { fill: on ? "#17402a" : null, size: 11.5 });
+  if (on && voice.level.self > 0.06) { ctx.strokeStyle = GREEN; ctx.lineWidth = 3; ctx.strokeRect(r.x - 3, r.y - 3, r.w + 6, r.h + 6); }
+}
+// list other players with speaking dot + mute toggle
+function tmVoiceRows(x, y, w, rowH) {
+  let yy = y;
+  tmPlayerList().forEach(p => {
+    if (p.cid === tmMyCid()) return;
+    const talking = (voice.level[p.pid] || 0) > 0.06, muted = !!voice.muted[p.pid];
+    const r = { x, y: yy, w, h: rowH - 4 };
+    tmBtn(r, "", muted ? RED : (talking ? GREEN : "#667"), () => { voiceToggleMute(p.pid); }, { size: 11 });
+    ctx.fillStyle = muted ? RED : (talking ? GREEN : (voice.calls[p.pid] ? "#2f7a46" : "#555"));
+    ctx.beginPath(); ctx.arc(x + 14, yy + (rowH - 4) / 2, 6, 0, Math.PI * 2); ctx.fill();
+    drawText(tmDisplay(p), x + 28, yy + (rowH - 4) / 2, 11, WHITE, "left");
+    drawText(muted ? "MUTED (tap)" : (talking ? "talking" : "mute"), x + w - 8, yy + (rowH - 4) / 2, 10, muted ? RED : "#aab", "right");
+    yy += rowH;
+  });
+}
+
+// ---------- LOBBY screen ----------
+function tmDrawLobby() {
+  tmUi = [];
+  ctx.fillStyle = PANEL_BG; ctx.fillRect(0, 0, WIDTH, HEIGHT);
+  const g = ctx.createLinearGradient(0, 0, 0, HEIGHT); g.addColorStop(0, "rgba(160,32,240,0.18)"); g.addColorStop(1, "rgba(0,220,255,0.06)");
+  ctx.fillStyle = g; ctx.fillRect(0, 0, WIDTH, HEIGHT);
+  drawText("TEAM 2 vs 2  -  4 PLAYER ONLINE + VOICE", 30, 34, 22, GOLD);
+  tmBtn({ x: WIDTH - 130, y: 14, w: 110, h: 32 }, "< BACK", RED, () => { tmLeave(true); sfx.slash(); });
+
+  // connection panel
+  fillRoundRect(30, 62, 420, 128, 12, SIDEBAR_BG, CYAN, 2);
+  if (tm.role === "NONE") {
+    tmBtn({ x: 44, y: 74, w: 190, h: 38 }, "CREATE ROOM (HOST)", GREEN, () => { tmHost(); sfx.slash(); });
+    tmBtn({ x: 246, y: 74, w: 190, h: 38 }, "JOIN ROOM", CYAN, () => { tmJoin(roomInputEl.value); sfx.slash(); });
+    drawText("Friends: type the room code below, then press JOIN ROOM", 44, 128, 11, WHITE);
+    drawText(`Status: ${tm.status}`, 44, 183, 11.5, GOLD);
+  } else {
+    drawText(tm.role === "HOST" ? `ROOM CODE:  ${tm.roomCode}` : `JOINED ROOM:  ${tm.roomCode}`, 44, 88, 20, GOLD);
+    drawText(tm.role === "HOST" ? "Share this code with 3 friends (they press JOIN ROOM)" : "Waiting for the host to start the match", 44, 118, 11.5, WHITE);
+    drawText(`Status: ${tm.status}`, 44, 144, 12, CYAN);
+    drawText(`Players in room: ${Object.keys(tm.players).length}/4`, 44, 168, 12, WHITE);
+    tmBtn({ x: 316, y: 150, w: 120, h: 30 }, "LEAVE ROOM", RED, () => { tmLeave(false); sfx.slash(); }, { size: 11 });
+  }
+
+  // team slots
+  const connected = tm.role !== "NONE";
+  [["A", 30], ["B", 245]].forEach(([team, bx]) => {
+    const col = TM_TEAM_COL[team];
+    fillRoundRect(bx, 204, 205, 186, 12, SIDEBAR_BG, col, 2);
+    drawText(`TEAM ${team}`, bx + 102, 224, 16, col, "center");
+    for (let i = 0; i < 2; i++) {
+      const slot = (team === "A" ? 0 : 2) + i, occ = tmPlayerInSlot(slot), mine = occ && occ.cid === tmMyCid();
+      const r = { x: bx + 10, y: 240 + i * 70, w: 185, h: 62 };
+      tmBtn(r, "", mine ? GOLD : col, connected ? () => { tmRequestSlot(mine ? -1 : slot); sfx.slash(); } : null,
+        { fill: mine ? "#3a3315" : null, disabled: !connected || (!!occ && !mine) });
+      drawText(`${team}${i + 1}`, r.x + 12, r.y + 14, 13, col, "left");
+      if (occ) {
+        drawText(`${tmName(occ)}${mine ? " (YOU)" : ""}`, r.x + 44, r.y + 14, 12, WHITE, "left");
+        drawText(occ.char, r.x + 12, r.y + 33, 10.5, "#cfd6ff", "left");
+        drawText(occ.wep, r.x + 12, r.y + 49, 10.5, "#9fb0d6", "left");
+      } else drawText(connected ? "EMPTY - tap to sit here" : "(join a room first)", r.x + 12, r.y + 38, 11, "#8a90a8", "left");
+    }
+  });
+
+  // right panel: loadout + rounds + voice
+  fillRoundRect(470, 62, 420, 328, 12, SIDEBAR_BG, GOLD, 2);
+  drawText("YOUR FIGHTER", 484, 82, 13, GOLD);
+  const cL = Object.keys(CHARACTERS), wL = Object.keys(WEAPONS);
+  tmBtn({ x: 484, y: 94, w: 195, h: 34 }, `Fighter: ${gameData.p2Char}`, CYAN, () => { gameData.p2Char = cL[(cL.indexOf(gameData.p2Char) + 1) % cL.length]; tmPushLoadout(); }, { size: 11 });
+  tmBtn({ x: 688, y: 94, w: 190, h: 34 }, `Weapon: ${gameData.p2Weapon}`, CYAN, () => { gameData.p2Weapon = wL[(wL.indexOf(gameData.p2Weapon) + 1) % wL.length]; tmPushLoadout(); }, { size: 11 });
+  tmBtn({ x: 484, y: 136, w: 394, h: 30 }, `Rounds to win each duel: ${tm.lapsToWin}  ${tm.role === "HOST" ? "(tap to change)" : "(host decides)"}`, GOLD,
+    () => { tmSetLaps(tm.lapsToWin === 1 ? 2 : 1); sfx.slash(); }, { size: 11, disabled: tm.role !== "HOST" });
+  drawText("VOICE CHAT", 484, 188, 13, GREEN);
+  tmMicBtn({ x: 484, y: 200, w: 394, h: 32 });
+  const others = tmPlayerList().filter(p => p.cid !== tmMyCid());
+  if (!others.length) drawText("No other players yet - voice connects automatically.", 486, 256, 11, "#8a90a8");
+  tmVoiceRows(484, 240, 394, 36);
+
+  // start / info
+  const A = [0, 1].filter(s => tmPlayerInSlot(s)).length, B = [2, 3].filter(s => tmPlayerInSlot(s)).length;
+  const ok = tm.role === "HOST" && A >= 1 && A === B;
+  let hint = "";
+  if (tm.role === "HOST") hint = ok ? (A === 1 ? "1 vs 1 duel - ready!" : "2 vs 2 - ready!") : "Both teams need the same number of players (sit in A1/A2 and B1/B2)";
+  else if (tm.role === "CLIENT") hint = "Pick a slot - the host starts the match.";
+  else hint = "Create a room (host) or join with a code.";
+  tmBtn({ x: 470, y: 402, w: 420, h: 46 }, tm.role === "HOST" ? "START TEAM MATCH >>" : "WAITING FOR HOST...", ok ? GREEN : "#666",
+    ok ? () => { tmStartTournament(); sfx.slash(); } : null, { fill: ok ? "#17402a" : null, disabled: !ok, size: 15 });
+  drawText(hint, 680, 462, 10.5, ok ? GREEN : GOLD, "center");
+
+  // rules
+  fillRoundRect(30, 402, 420, 100, 10, "rgba(10,10,18,0.7)", "#445", 1.5);
+  drawText("HOW THE MATCH WORKS", 42, 418, 11.5, GOLD);
+  ["1) Duel 1: A1 vs B1, then Duel 2: A2 vs B2 (others spectate + talk).",
+   "2) A team that wins BOTH duels wins the match.",
+   "3) Split 1-1? The two winners fight, then the two losers fight.",
+   "4) Most duel wins takes the match (tie = overtime rematch)."].forEach((t, i) => drawText(t, 42, 436 + i * 15, 10, WHITE, "left"));
+
+  if (tm.noticeT > 0) { tm.noticeT--; fillRoundRect(WIDTH / 2 - 190, 486, 380, 26, 8, "rgba(0,0,0,0.85)", GOLD, 2); drawText(tm.notice, WIDTH / 2, 499, 11.5, GOLD, "center"); }
+}
+function tmRequestSlot(slot) {
+  if (tm.role === "HOST") tmSetSlot(0, slot);
+  else if (tm.role === "CLIENT") tmSend({ type: "TM_SLOT", slot });
+}
+function tmPushLoadout() {
+  saveGameProgress();
+  if (tm.role === "HOST" && tm.players[0]) { tm.players[0].char = gameData.p2Char; tm.players[0].wep = gameData.p2Weapon; tmBroadcastLobby(); }
+  else if (tm.role === "CLIENT") tmSend({ type: "TM_LOADOUT", char: gameData.p2Char, wep: gameData.p2Weapon });
+}
+
+// ---------- BATTLE screen ----------
+function tmBar(x, y, w, h, pct, col, rtl) {
+  fillRoundRect(x, y, w, h, 6, "#282c38", WHITE, 2);
+  const iw = Math.max(0, (w - 4) * Math.min(1, pct));
+  if (iw > 0) fillRoundRect(rtl ? x + w - 2 - iw : x + 2, y + 2, iw, h - 4, 4, col);
+}
+function tmDrawProj(a) {
+  const [x, y, isMagic, col, size, icon] = a;
+  if (isMagic) {
+    const cx = x + size, cy = y + size;
+    ctx.fillStyle = col; ctx.beginPath(); ctx.arc(cx, cy, size, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = WHITE; ctx.beginPath(); ctx.arc(cx, cy, Math.max(4, size / 2), 0, Math.PI * 2); ctx.fill();
+  } else { try { drawThrowableIcon(icon || "kunai", col, x + 12, y + 12, 11); } catch (_) {} }
+}
+function tmDrawBattle() {
+  tmUi = [];
+  const L = tm.fL, R = tm.fR, dP = tm.duelP;
+  if (!L || !R || !dP) { ctx.fillStyle = BLACK; ctx.fillRect(0, 0, WIDTH, HEIGHT); drawText("Loading duel...", WIDTH / 2, HEIGHT / 2, 20, WHITE, "center"); return; }
+  drawArenaBackground("PVP", true);
+  drawMoonAndBats(WIDTH - 115, 118, 30);
+  drawBackgroundSpectators(true);
+  drawTwoArenaTreesAndFallingLeaves(true);
+  ctx.fillStyle = "#221014"; ctx.fillRect(0, GROUND_Y, WIDTH, HEIGHT - GROUND_Y);
+  ctx.strokeStyle = GOLD; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(0, GROUND_Y); ctx.lineTo(WIDTH, GROUND_Y); ctx.stroke();
+  drawWeatherEffects(true);
+
+  const me = tmMySide();
+  const info = { L: { p: dP.L, f: L, col: TM_TEAM_COL[tmSlotTeam(dP.L.slot)] }, R: { p: dP.R, f: R, col: TM_TEAM_COL[tmSlotTeam(dP.R.slot)] } };
+  ["L", "R"].forEach(sd => {
+    const { p, f, col } = info[sd];
+    if (f.hp > 0) f.draw(null);
+    if (f.hp > 0) {
+      drawText(`${tmName(tm.players[p.cid])} ${TM_SLOT_LABELS[p.slot]}${me === sd ? " (YOU)" : ""}`, f.centerX, f.bottom - 105 * f.scale - 18, 13, col, "center");
+    }
+  });
+  if (tm.role === "HOST") projectiles.forEach(p => p.draw()); else tm.proj.forEach(tmDrawProj);
+  for (let i = sparks.length - 1; i >= 0; i--) {
+    const s = sparks[i]; ctx.fillStyle = s.col; ctx.fillRect(s.x - 3, s.y - 3, 6, 6);
+    s.x += s.vx; s.y += s.vy; s.life--; if (s.life <= 0) sparks.splice(i, 1);
+  }
+
+  // HP / magic bars
+  const nameL = `${tmName(tm.players[dP.L.cid])} (${TM_SLOT_LABELS[dP.L.slot]}) - ${dP.L.char}`;
+  const nameR = `${tmName(tm.players[dP.R.cid])} (${TM_SLOT_LABELS[dP.R.slot]}) - ${dP.R.char}`;
+  tmBar(20, 20, 290, 22, L.hp / Math.max(1, L.maxHp), info.L.col === CYAN ? GREEN : GREEN, false);
+  tmBar(WIDTH - 310, 20, 290, 22, R.hp / Math.max(1, R.maxHp), GREEN, true);
+  drawText(`${Math.max(0, L.hp)}/${L.maxHp}`, 28, 31, 12, WHITE);
+  drawText(`${Math.max(0, R.hp)}/${R.maxHp}`, WIDTH - 28, 31, 12, WHITE, "right");
+  drawText(nameL, 22, 56, 11.5, info.L.col, "left");
+  drawText(nameR, WIDTH - 22, 56, 11.5, info.R.col, "right");
+  tmBar(20, 64, 180, 12, L.magicEnergy / 100, L.magicEnergy >= 100 ? GOLD : BLUE, false);
+  tmBar(WIDTH - 200, 64, 180, 12, R.magicEnergy / 100, R.magicEnergy >= 100 ? GOLD : BLUE, true);
+  drawText(`Potions ${L.teamPotions || 0}`, 208, 70, 10, GREEN, "left");
+  drawText(`Potions ${R.teamPotions || 0}`, WIDTH - 208, 70, 10, GREEN, "right");
+  if (tm.lapsToWin > 1) {
+    drawText(`Rounds ${tm.laps.L}/${tm.lapsToWin}`, 22, 90, 10.5, GOLD, "left");
+    drawText(`Rounds ${tm.laps.R}/${tm.lapsToWin}`, WIDTH - 22, 90, 10.5, GOLD, "right");
+  }
+
+  // team score + duel schedule
+  fillRoundRect(WIDTH / 2 - 105, 12, 210, 30, 8, "rgba(12,13,20,0.85)", GOLD, 2);
+  drawText(`TEAM A  ${tm.wins.A} - ${tm.wins.B}  TEAM B`, WIDTH / 2, 27, 14, GOLD, "center");
+  const nd = Math.max(tm.duels.length, 2);
+  for (let i = 0; i < nd; i++) {
+    const d = tm.duels[i], bw = 46, bx = WIDTH / 2 - (nd * (bw + 4)) / 2 + i * (bw + 4);
+    const col = d && d.w !== null && d.w !== undefined ? TM_TEAM_COL[tmSlotTeam(d.w)] : "#555";
+    fillRoundRect(bx, 48, bw, 18, 5, d && d.w !== null && d.w !== undefined ? col : "#1c1f2a", i === tm.duelIdx ? GOLD : col, i === tm.duelIdx ? 2.5 : 1.5);
+    drawText(`D${i + 1}`, bx + bw / 2, 57, 10, d && d.w !== null && d.w !== undefined ? BLACK : WHITE, "center");
+  }
+  const curD = tm.duels[tm.duelIdx];
+  if (curD) drawText(curD.title, WIDTH / 2, 82, 11, GOLD, "center");
+
+  // role banner
+  if (me) drawText(tm.phase === "FIGHT" ? "YOU ARE FIGHTING!" : "YOU ARE IN THIS DUEL", WIDTH / 2, 100, 11.5, GREEN, "center");
+  else drawText("SPECTATING - cheer for your team! (voice chat is on)", WIDTH / 2, 100, 11.5, "#ffd86b", "center");
+
+  // voice panel (top right under bars)
+  tmMicBtn({ x: WIDTH - 232, y: 104, w: 212, h: 26 });
+  tmVoiceRows(WIDTH - 232, 134, 212, 26);
+
+  // leave / end
+  tmBtn({ x: 20, y: 98, w: 96, h: 26 }, tm.role === "HOST" ? "END MATCH" : "LEAVE", RED, () => {
+    if (tm.role === "HOST") tmBackToLobby("Host ended the match"); else tmLeave(true);
+  }, { size: 11 });
+
+  // overlay text
+  if (tm.ov && tm.ov[0]) {
+    ctx.fillStyle = "rgba(0,0,0,0.38)"; ctx.fillRect(0, 150, WIDTH, 96);
+    drawText(tm.ov[0], WIDTH / 2 + 2, 190 + 2, tm.ov[0].length > 14 ? 30 : 46, BLACK, "center");
+    drawText(tm.ov[0], WIDTH / 2, 190, tm.ov[0].length > 14 ? 30 : 46, GOLD, "center");
+    if (tm.ov[1]) drawText(tm.ov[1], WIDTH / 2, 226, 15, WHITE, "center");
+  }
+
+  // final scoreboard
+  if (tm.phase === "FINAL") {
+    ctx.fillStyle = "rgba(0,0,0,0.6)"; ctx.fillRect(0, 0, WIDTH, HEIGHT);
+    const col = TM_TEAM_COL[tm.finalWin] || GOLD;
+    fillRoundRect(WIDTH / 2 - 240, 110, 480, 290, 16, SIDEBAR_BG, col, 3);
+    drawText(tm.finalMsg, WIDTH / 2, 148, 28, col, "center");
+    drawText(`Team A ${tm.wins.A}  -  ${tm.wins.B} Team B`, WIDTH / 2, 182, 15, WHITE, "center");
+    tm.duels.forEach((d, i) => {
+      const a = tm.players && tmPlayerInSlot(d.a), b = tmPlayerInSlot(d.b), w = tmPlayerInSlot(d.w);
+      drawText(`${d.title}: ${tmDisplay(a)} vs ${tmDisplay(b)}  ->  ${w ? tmDisplay(w) + " won" : "-"}`, WIDTH / 2, 214 + i * 24, 11.5, w ? TM_TEAM_COL[tmSlotTeam(d.w)] : WHITE, "center");
+    });
+    if (tm.role === "HOST") tmBtn({ x: WIDTH / 2 - 120, y: 340, w: 240, h: 42 }, "BACK TO LOBBY", GREEN, () => tmBackToLobby(""), { size: 15 });
+    else drawText("Waiting for the host...", WIDTH / 2, 360, 13, GOLD, "center");
+  }
+}
+function tmFrame(mIn) {
+  const kb = gameData.keybinds;
+  const local = { left: !!keys[kb.left] || mIn.left, right: !!keys[kb.right] || mIn.right, jump: !!keys[kb.jump] || mIn.jump, block: !!keys[kb.block] || mIn.block };
+  voiceUpdateLevels();
+  if (screenState === "TEAMBATTLE") {
+    if (tm.role === "HOST") tmHostStep(local); else if (tm.role === "CLIENT") tmClientTick(local);
+    tmDrawBattle();
+    if (isMobileMode() && tmMySide() && (tm.phase === "FIGHT" || tm.phase === "INTRO")) drawMobileControls();
+    if (padActive() && tmMySide()) {
+      mouseBtns.forEach(b => {
+        const held = mousePressed && pointInRect(mousePos.x, mousePos.y, b.rect);
+        fillRoundRect(b.rect.x, b.rect.y, b.rect.w, b.rect.h, 8, held ? b.col : "rgba(25,28,38,0.85)", b.col, 2);
+        drawText(b.label, b.rect.x + b.rect.w / 2, b.rect.y + b.rect.h / 2, 11, held ? BLACK : b.col, "center");
+      });
+    }
+  } else tmDrawLobby();
+}
+function tmMouseDown(e) {
+  if (e.button === 0) {
+    for (let i = tmUi.length - 1; i >= 0; i--) {
+      if (pointInRect(mousePos.x, mousePos.y, tmUi[i].r)) { tmUi[i].fn(); return; }
+    }
+  }
+  if (screenState !== "TEAMBATTLE" || !tmMySide()) return;
+  let padClicked = false;
+  if (e.button === 0 && padActive()) {
+    mouseBtns.forEach(b => {
+      if (pointInRect(mousePos.x, mousePos.y, b.rect)) { padClicked = true; if (["attack", "kick", "punch", "magic"].includes(b.key)) tmLocalAction(b.key); }
+    });
+  }
+  if (!padClicked && mousePos.y > 150 && !isMobileMode()) {
+    for (const [act, btn] of Object.entries(gameData.mousebinds)) {
+      if (btn === e.button && act !== "block") { tmLocalAction(act); break; }
+    }
+  }
+}
+// ===================== END TEAM 2v2 =====================
+
+
+// ===================== MOBILE / PC CONTROL MODE =====================
+const JOY = { cx: 125, cy: HEIGHT - 112, r: 62 };
+const MOBILE_BTNS = [
+  { key: "attack",   cx: 840, cy: 418, r: 40, col: RED,      label: "HIT",    type: "act" },
+  { key: "kick",     cx: 755, cy: 438, r: 30, col: GOLD,     label: "KICK",   type: "act" },
+  { key: "punch",    cx: 775, cy: 352, r: 30, col: ORANGE,   label: "PUSH",   type: "act" },
+  { key: "jump",     cx: 872, cy: 326, r: 28, col: GREEN,    label: "JUMP",   type: "hold" },
+  { key: "magic",    cx: 690, cy: 384, r: 28, col: BLUE,     label: "MAGIC",  type: "act" },
+  { key: "block",    cx: 684, cy: 458, r: 26, col: CYAN,     label: "SHIELD", type: "hold" },
+  { key: "throwWep", cx: 618, cy: 420, r: 24, col: PURPLE,   label: "THROW",  type: "act" },
+  { key: "potion",   cx: 228, cy: 462, r: 24, col: "#ff4d6d", label: "POTION", type: "act" }
+];
+const mobileCtl = { joy: { id: null, dx: 0, dy: 0 }, owners: new Map(), held: {}, flash: {} };
+
+function isMobileMode() { return gameData.controlMode === "MOBILE"; }
+function padActive() { return gameData.showMousePad && gameData.controlMode === "PC"; }
+function mobileActive() {
+  if (!isMobileMode()) return false;
+  if (screenState === "TEAMBATTLE") return !!tmMySide() && (tm.phase === "FIGHT" || tm.phase === "INTRO");
+  return screenState === "BATTLE" && !fightPaused;
+}
+
+function resetMobileInput() {
+  mobileCtl.joy.id = null; mobileCtl.joy.dx = 0; mobileCtl.joy.dy = 0;
+  mobileCtl.owners.clear(); mobileCtl.held = {}; mobileCtl.flash = {};
+}
+function setControlMode(mode) {
+  gameData.controlMode = mode;
+  resetMobileInput();
+  Object.keys(keys).forEach(k => { keys[k] = false; });
+  activeMouseButtons.clear(); mousePressed = false;
+  saveGameProgress(); sfx.slash();
+}
+function touchToCanvas(t) {
+  const r = canvas.getBoundingClientRect();
+  return { x: (t.clientX - r.left) * (WIDTH / r.width), y: (t.clientY - r.top) * (HEIGHT / r.height) };
+}
+function updateJoyFromPoint(p) {
+  let dx = p.x - JOY.cx, dy = p.y - JOY.cy;
+  const d = Math.hypot(dx, dy);
+  if (d > JOY.r) { dx = dx / d * JOY.r; dy = dy / d * JOY.r; }
+  mobileCtl.joy.dx = dx / JOY.r; mobileCtl.joy.dy = dy / JOY.r;
+}
+canvas.addEventListener("touchstart", e => {
+  initAudio();
+  let handled = false;
+  for (const t of e.changedTouches) {
+    const p = touchToCanvas(t);
+    mousePos.x = p.x; mousePos.y = p.y;
+    if (!mobileActive()) continue;
+    if (mobileCtl.joy.id === null && Math.hypot(p.x - JOY.cx, p.y - JOY.cy) <= JOY.r * 1.6) {
+      mobileCtl.joy.id = t.identifier; mobileCtl.owners.set(t.identifier, { type: "joy" });
+      updateJoyFromPoint(p); handled = true; continue;
+    }
+    const b = MOBILE_BTNS.find(b => Math.hypot(p.x - b.cx, p.y - b.cy) <= b.r + 8);
+    if (b) {
+      handled = true;
+      mobileCtl.owners.set(t.identifier, { type: "btn", key: b.key });
+      mobileCtl.flash[b.key] = 10;
+      if (b.type === "hold") mobileCtl.held[b.key] = (mobileCtl.held[b.key] || 0) + 1;
+      else triggerCombatAction(b.key);
+    }
+  }
+  if (handled) e.preventDefault();
+}, { passive: false });
+canvas.addEventListener("touchmove", e => {
+  let handled = false;
+  for (const t of e.changedTouches) {
+    const o = mobileCtl.owners.get(t.identifier);
+    if (o && o.type === "joy") { updateJoyFromPoint(touchToCanvas(t)); handled = true; }
+  }
+  if (handled) e.preventDefault();
+}, { passive: false });
+function endMobileTouch(e) {
+  for (const t of e.changedTouches) {
+    const o = mobileCtl.owners.get(t.identifier);
+    if (!o) continue;
+    if (o.type === "joy") { mobileCtl.joy.id = null; mobileCtl.joy.dx = 0; mobileCtl.joy.dy = 0; }
+    else if (o.type === "btn" && mobileCtl.held[o.key]) mobileCtl.held[o.key] = Math.max(0, mobileCtl.held[o.key] - 1);
+    mobileCtl.owners.delete(t.identifier);
+  }
+}
+canvas.addEventListener("touchend", endMobileTouch);
+canvas.addEventListener("touchcancel", endMobileTouch);
+
+function drawMobileIcon(key, cx, cy, r, col) {
+  ctx.save(); ctx.translate(cx, cy);
+  ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = Math.max(2, r * 0.13);
+  if (key === "attack") { // sword
+    ctx.rotate(-Math.PI / 4);
+    ctx.beginPath(); ctx.moveTo(0, -r * 0.95); ctx.lineTo(r * 0.14, -r * 0.55); ctx.lineTo(r * 0.14, r * 0.3); ctx.lineTo(-r * 0.14, r * 0.3); ctx.lineTo(-r * 0.14, -r * 0.55); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(-r * 0.42, r * 0.34); ctx.lineTo(r * 0.42, r * 0.34); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, r * 0.38); ctx.lineTo(0, r * 0.78); ctx.stroke();
+  } else if (key === "punch") { // fist
+    fillRoundRect(-r * 0.62, -r * 0.5, r * 1.24, r * 1.0, r * 0.22, col, "#090a0f", 1.6);
+    ctx.strokeStyle = "#090a0f"; ctx.lineWidth = 1.5;
+    for (let i = -1; i <= 1; i++) { ctx.beginPath(); ctx.moveTo(i * r * 0.28, -r * 0.5); ctx.lineTo(i * r * 0.28, -r * 0.08); ctx.stroke(); }
+    fillRoundRect(-r * 0.18, r * 0.5, r * 0.36, r * 0.3, 3, col, "#090a0f", 1.4);
+  } else if (key === "kick") { // leg + boot
+    ctx.lineWidth = r * 0.32;
+    ctx.beginPath(); ctx.moveTo(-r * 0.7, -r * 0.55); ctx.lineTo(-r * 0.05, r * 0.05); ctx.lineTo(r * 0.5, r * 0.05); ctx.stroke();
+    ctx.fillStyle = WHITE; ctx.beginPath(); ctx.ellipse(r * 0.68, r * 0.05, r * 0.26, r * 0.2, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(r * 0.8, -r * 0.55); ctx.lineTo(r * 0.95, -r * 0.7); ctx.moveTo(r * 0.85, -r * 0.35); ctx.lineTo(r * 1.0, -r * 0.4); ctx.stroke();
+  } else if (key === "jump") { // double up-arrow
+    ctx.lineWidth = r * 0.2;
+    ctx.beginPath(); ctx.moveTo(-r * 0.6, r * 0.05); ctx.lineTo(0, -r * 0.5); ctx.lineTo(r * 0.6, r * 0.05); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-r * 0.6, r * 0.6); ctx.lineTo(0, r * 0.05); ctx.lineTo(r * 0.6, r * 0.6); ctx.stroke();
+  } else if (key === "magic") { // glowing orb + sparkles
+    const g = ctx.createRadialGradient(0, 0, 1, 0, 0, r * 0.6);
+    g.addColorStop(0, WHITE); g.addColorStop(0.5, col); g.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 0, r * 0.62, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = WHITE; ctx.lineWidth = 2;
+    for (let i = 0; i < 4; i++) { const a = i * Math.PI / 2 + Math.PI / 4; ctx.beginPath(); ctx.moveTo(Math.cos(a) * r * 0.7, Math.sin(a) * r * 0.7); ctx.lineTo(Math.cos(a) * r * 1.0, Math.sin(a) * r * 1.0); ctx.stroke(); }
+  } else if (key === "block") { // shield
+    ctx.beginPath(); ctx.moveTo(0, -r * 0.8); ctx.lineTo(r * 0.7, -r * 0.5); ctx.lineTo(r * 0.6, r * 0.2); ctx.quadraticCurveTo(r * 0.4, r * 0.7, 0, r * 0.9); ctx.quadraticCurveTo(-r * 0.4, r * 0.7, -r * 0.6, r * 0.2); ctx.lineTo(-r * 0.7, -r * 0.5); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = "#090a0f"; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(0, -r * 0.55); ctx.lineTo(0, r * 0.6); ctx.stroke();
+  } else if (key === "throwWep") {
+    try { drawThrowableIcon(player.throwInfo.icon, col, 0, 0, r * 0.9); } catch (_) {
+      ctx.beginPath(); ctx.moveTo(-r * 0.7, 0); ctx.lineTo(r * 0.7, 0); ctx.stroke();
+    }
+  } else if (key === "potion") { // flask
+    ctx.beginPath(); ctx.moveTo(-r * 0.18, -r * 0.8); ctx.lineTo(r * 0.18, -r * 0.8); ctx.lineTo(r * 0.18, -r * 0.3); ctx.lineTo(r * 0.6, r * 0.55); ctx.quadraticCurveTo(r * 0.62, r * 0.85, r * 0.3, r * 0.85); ctx.lineTo(-r * 0.3, r * 0.85); ctx.quadraticCurveTo(-r * 0.62, r * 0.85, -r * 0.6, r * 0.55); ctx.lineTo(-r * 0.18, -r * 0.3); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = WHITE; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(-r * 0.4, r * 0.35); ctx.lineTo(r * 0.4, r * 0.35); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawMobileControls() {
+  // joystick
+  const j = mobileCtl.joy;
+  ctx.save();
+  ctx.globalAlpha = 0.9;
+  ctx.fillStyle = "rgba(18, 22, 32, 0.55)"; ctx.strokeStyle = CYAN; ctx.lineWidth = 2.5;
+  ctx.beginPath(); ctx.arc(JOY.cx, JOY.cy, JOY.r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  ctx.strokeStyle = "rgba(0, 220, 255, 0.45)"; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(JOY.cx, JOY.cy, JOY.r * 0.5, 0, Math.PI * 2); ctx.stroke();
+  ctx.fillStyle = "rgba(0, 220, 255, 0.8)";
+  [[0, -1], [0, 1], [-1, 0], [1, 0]].forEach(([ax, ay]) => {
+    const px = JOY.cx + ax * (JOY.r - 11), py = JOY.cy + ay * (JOY.r - 11);
+    ctx.beginPath();
+    ctx.moveTo(px + ax * 6, py + ay * 6);
+    ctx.lineTo(px - ay * 6 - ax * 2, py + ax * 6 - ay * 2);
+    ctx.lineTo(px + ay * 6 - ax * 2, py - ax * 6 - ay * 2);
+    ctx.closePath(); ctx.fill();
+  });
+  const kx = JOY.cx + j.dx * JOY.r * 0.85, ky = JOY.cy + j.dy * JOY.r * 0.85;
+  const kg = ctx.createRadialGradient(kx - 6, ky - 7, 3, kx, ky, 28);
+  kg.addColorStop(0, "#b6f6ff"); kg.addColorStop(1, j.id !== null ? CYAN : "#2a8da0");
+  ctx.fillStyle = kg; ctx.strokeStyle = WHITE; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(kx, ky, 27, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  ctx.restore();
+  drawText("MOVE", JOY.cx, JOY.cy + JOY.r + 14, 10, CYAN, "center");
+
+  // buttons
+  MOBILE_BTNS.forEach(b => {
+    if (mobileCtl.flash[b.key] > 0) mobileCtl.flash[b.key]--;
+    const down = (mobileCtl.held[b.key] > 0) || mobileCtl.flash[b.key] > 0 ||
+      (b.key === "jump" && j.dy < -0.6) || (b.key === "block" && j.dy > 0.6);
+    ctx.save();
+    ctx.globalAlpha = down ? 0.95 : 0.72;
+    ctx.fillStyle = down ? b.col : "rgba(18, 22, 32, 0.7)";
+    ctx.strokeStyle = b.col; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(b.cx, b.cy, b.r * (down ? 0.94 : 1), 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.restore();
+    drawMobileIcon(b.key, b.cx, b.cy - (b.r > 26 ? 4 : 3), b.r * 0.62, down ? BLACK : b.col);
+    drawText(b.label, b.cx, b.cy + b.r - 9, b.r >= 28 ? 9 : 8, down ? BLACK : WHITE, "center");
+  });
+}
+// ===================== END MOBILE / PC CONTROL MODE =====================
+
 window.addEventListener("keydown", e => {
   if (document.activeElement === roomInputEl) return;
   initAudio();
@@ -2562,8 +3515,10 @@ window.addEventListener("keydown", e => {
     return;
   }
 
+  if (isMobileMode() && (screenState === "BATTLE" || screenState === "TEAMBATTLE")) return; // PC keyboard off in MOBILE mode
   keys[e.code] = true;
   const kb = gameData.keybinds;
+  if (screenState === "TEAMBATTLE") { tmKey(e.code); return; }
 
   if (screenState === "MAP" && e.code === kb.attack) {
     startStoryBattle();
@@ -2632,6 +3587,11 @@ canvas.addEventListener("mousedown", e => {
     return;
   }
 
+  if (screenState === "TEAMLOBBY" || screenState === "TEAMBATTLE") { tmMouseDown(e); return; }
+  if (screenState === "START" && e.button === 0 && pointInRect(mousePos.x, mousePos.y, modeStartBtn)) {
+    setControlMode(isMobileMode() ? "PC" : "MOBILE");
+    return;
+  }
   if (screenState === "START" && e.button === 0 && hadSavedProgress && pointInRect(mousePos.x, mousePos.y, newGameBtn)) {
     if (confirm("Start a NEW GAME? All saved progress will be erased.")) {
       try { localStorage.removeItem(SAVE_STORAGE_KEY); } catch (_) {}
@@ -2719,7 +3679,7 @@ canvas.addEventListener("mousedown", e => {
 
     if (!fightPaused) {
       let padClicked = false;
-      if (e.button === 0 && gameData.showMousePad) {
+      if (e.button === 0 && padActive()) {
         mouseBtns.forEach(b => {
           if (pointInRect(mousePos.x, mousePos.y, b.rect)) {
             padClicked = true;
@@ -2727,7 +3687,7 @@ canvas.addEventListener("mousedown", e => {
           }
         });
       }
-      if (!padClicked && mousePos.y > 150) {
+      if (!padClicked && mousePos.y > 150 && !isMobileMode()) {
         const mb = gameData.mousebinds;
         for (const [act, boundBtn] of Object.entries(mb)) {
           if (boundBtn === e.button && act !== "block") {
@@ -2742,7 +3702,8 @@ canvas.addEventListener("mousedown", e => {
       listeningAction = null; listeningDevice = null; saveGameProgress(); screenState = "MAP"; fightPaused = true; player.resetStats();
       syncMusic(false);
     }
-    if (pointInRect(mousePos.x, mousePos.y, { x: WIDTH - 385, y: 18, w: 205, h: 38 })) { gameData.showMousePad = !gameData.showMousePad; saveGameProgress(); }
+    if (pointInRect(mousePos.x, mousePos.y, { x: 440, y: 18, w: 150, h: 38 })) { setControlMode(isMobileMode() ? "PC" : "MOBILE"); }
+    if (!isMobileMode() && pointInRect(mousePos.x, mousePos.y, { x: 598, y: 18, w: 150, h: 38 })) { gameData.showMousePad = !gameData.showMousePad; saveGameProgress(); }
     MENU_TABS.forEach((t, i) => {
       if (pointInRect(mousePos.x, mousePos.y, { x: 15, y: 58 + i * 46, w: 215, h: 40 })) {
         listeningAction = null; listeningDevice = null; settingsTab = t;
@@ -2780,7 +3741,9 @@ canvas.addEventListener("mousedown", e => {
       if (pointInRect(mousePos.x, mousePos.y, hostRoomBtn)) hostOnlineRoom();
       else if (pointInRect(mousePos.x, mousePos.y, joinRoomBtn)) joinOnlineRoom(roomInputEl.value);
       else if (pointInRect(mousePos.x, mousePos.y, disconnectRoomBtn)) disconnectMultiplayer();
-      if (pointInRect(mousePos.x, mousePos.y, startOnlineFightBtn)) {
+      if (pointInRect(mousePos.x, mousePos.y, teamModeBtn)) {
+        screenState = "TEAMLOBBY"; fightPaused = true; sfx.slash(); syncMusic(true);
+      } else if (pointInRect(mousePos.x, mousePos.y, startOnlineFightBtn)) {
         battleMode = "PVP"; p1Wins = 0; p2Wins = 0; enemy2 = null; midEnemySpawned = false;
         combatEngaged = false; crowdExcitement = 0;
         screenState = "BATTLE"; fightPaused = false;
@@ -2943,12 +3906,20 @@ function renderFrame() {
   const kb = gameData.keybinds;
   const mb = gameData.mousebinds;
   const mIn = { left: false, right: false, jump: false, block: false };
-  if (screenState === "BATTLE" && !fightPaused) {
-    if (gameData.showMousePad && mousePressed) {
+  if (!mobileActive() && (mobileCtl.owners.size || mobileCtl.joy.id !== null)) resetMobileInput();
+  if ((screenState === "BATTLE" || screenState === "TEAMBATTLE") && !fightPaused) {
+    if (padActive() && mousePressed) {
       mouseBtns.forEach(b => { if (pointInRect(mousePos.x, mousePos.y, b.rect) && b.key in mIn) mIn[b.key] = true; });
     }
-    if (mb.block >= 0 && activeMouseButtons.has(mb.block) && mousePos.y > 150) {
+    if (mb.block >= 0 && activeMouseButtons.has(mb.block) && mousePos.y > 150 && !isMobileMode()) {
       mIn.block = true;
+    }
+    if (isMobileMode()) {
+      const jy = mobileCtl.joy;
+      if (jy.dx < -0.35) mIn.left = true;
+      if (jy.dx > 0.35) mIn.right = true;
+      if (jy.dy < -0.6 || mobileCtl.held.jump > 0) mIn.jump = true;
+      if (jy.dy > 0.6 || mobileCtl.held.block > 0) mIn.block = true;
     }
   }
   if (screenState === "START") {
@@ -2964,6 +3935,9 @@ function renderFrame() {
     fillRoundRect(startBtn.x, startBtn.y, startBtn.w, startBtn.h, 14, pointInRect(mousePos.x, mousePos.y, startBtn) ? RED : BLOOD_RED, GOLD, 3);
     drawText(hadSavedProgress ? "CONTINUE WORLD MAP" : "OPEN WORLD MAP", startBtn.x + startBtn.w / 2, startBtn.y + 26, 19, WHITE, "center");
     if (hadSavedProgress) drawButton(newGameBtn, "NEW GAME (RESET)", RED, RED);
+    drawButton(modeStartBtn, isMobileMode() ? "MODE: MOBILE (touch)" : "MODE: PC (keys+mouse)", isMobileMode() ? GREEN : GOLD, isMobileMode() ? GREEN : GOLD);
+  } else if (screenState === "TEAMLOBBY" || screenState === "TEAMBATTLE") {
+    tmFrame(mIn);
   } else if (screenState === "MAP") {
     drawParchmentWorldMap();
   } else if (screenState === "SETTINGS") {
@@ -2981,7 +3955,8 @@ function renderFrame() {
       drawTabIcon(tk, r.x + 25, r.y + 20, act ? GOLD : WHITE); drawText(tt, r.x + 48, r.y + 20, 12, WHITE);
     });
     drawText(`Coins: ${gameData.coins} | Level: ${gameData.level}`, 260, 36, 15, GOLD);
-    drawButton({ x: WIDTH - 385, y: 18, w: 205, h: 38 }, gameData.showMousePad ? "Mouse Pad: ON" : "Mouse Pad: OFF", CYAN, CYAN);
+    drawButton({ x: 440, y: 18, w: 150, h: 38 }, isMobileMode() ? "MODE: MOBILE" : "MODE: PC", isMobileMode() ? GREEN : GOLD, isMobileMode() ? GREEN : GOLD);
+    if (!isMobileMode()) drawButton({ x: 598, y: 18, w: 150, h: 38 }, gameData.showMousePad ? "Mouse Pad: ON" : "Mouse Pad: OFF", CYAN, CYAN);
     drawButton({ x: WIDTH - 165, y: 18, w: 140, h: 38 }, "WORLD MAP >", GREEN, GREEN);
 
     if (settingsTab === "MISSIONS") {
@@ -3050,6 +4025,7 @@ function renderFrame() {
       else drawText(`Share Room Code: ${netState.roomCode}`, 270, 336, 16, GOLD);
       drawButton(startOnlineFightBtn, "START ONLINE 2-LAP FIGHT >>", GOLD, GOLD);
       drawButton(startOfflineFightBtn, "SAME LAP 2P >>", CYAN, CYAN);
+      drawButton(teamModeBtn, "TEAM 2v2 ONLINE (4 PLAYERS + VOICE) >>", PURPLE, WHITE);
     } else if (settingsTab === "TRAINING") {
       drawText("SHADOW TRAINING DOJO", 270, 105, 28, GOLD);
       drawText(`Photo: training_bg.jpg | ${formatKeyCode(kb.left)}/${formatKeyCode(kb.right)}/${formatKeyCode(kb.jump)}/${formatKeyCode(kb.block)} Move | J Punch | ${formatKeyCode(kb.kick)} Kick | ${formatKeyCode(kb.throwWep)} Throw`, 270, 155, 12.5, WHITE);
@@ -3450,7 +4426,7 @@ function renderFrame() {
     drawButton(weatherBtn, WEATHER_MODES[weatherIndex], CYAN, CYAN);
     drawButton(bgNextBtn, battleMode === "CITADEL" ? `C${currentCitadelBgIdx + 1}` : `BG${currentBgIdx + 1}`, ORANGE, GOLD);
 
-    if (gameData.showMousePad && !fightPaused) {
+    if (padActive() && !fightPaused) {
       mouseBtns.forEach(b => {
         const isHeld = (mousePressed && pointInRect(mousePos.x, mousePos.y, b.rect)) ||
           (b.key === "left" && !!keys[kb.left]) ||
@@ -3465,6 +4441,8 @@ function renderFrame() {
         drawText(b.label, b.rect.x + b.rect.w / 2, b.rect.y + b.rect.h / 2, 11, isHeld ? BLACK : b.col, "center");
       });
     }
+
+    if (isMobileMode() && !fightPaused) drawMobileControls();
 
     if (bannerTimer > 0 && bannerMsg) {
       bannerTimer--;
